@@ -9,7 +9,7 @@ import {
 } from '@/lib/historyMapper';
 import {
   applyEpisodeUpdates,
-  checkHistoryNewEpisodes,
+  checkHistoryNewEpisodesWithSummary,
   invalidateEpisodeUpdateCache,
 } from '@/lib/historyUpdates';
 import { Movie } from '@/domain/entities/Movie';
@@ -25,6 +25,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  CheckCircle2,
   X,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -37,59 +38,103 @@ export default function HistoryPage() {
   const [isCheckingUpdates, setIsCheckingUpdates] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checkNotice, setCheckNotice] = useState<{ text: string; hasNew: boolean } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [onlyNewEpisodes, setOnlyNewEpisodes] = useState(false);
   const requestIdRef = useRef(0);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const loadHistory = useCallback(async (options?: { bypassCache?: boolean; forceCheckUpdates?: boolean }) => {
-    const reqId = ++requestIdRef.current;
-    // Đảm bảo mọi cập nhật state diễn ra bất đồng bộ để tránh cascading renders trong useEffect
-    await Promise.resolve();
-    if (reqId !== requestIdRef.current) return;
-
-    const userId = getUserId();
-    setCurrentUserId(userId);
-    setError(null);
-
-    let loadedMovies: Movie[] = [];
-
-    if (userId) {
-      const onlineItems = await fetchUserHistory(userId, undefined, {
-        bypassCache: options?.bypassCache,
-      });
-      if (reqId !== requestIdRef.current) return;
-      if (Array.isArray(onlineItems)) {
-        loadedMovies = onlineItems.map(mapWatchHistoryItemToMovie);
-      } else {
-        setError('Không thể tải lịch sử từ Supabase Cloud. Vui lòng kiểm tra kết nối mạng và thử lại.');
-        setIsLoading(false);
-        return;
-      }
-    } else {
-      const local = getHistory();
-      loadedMovies = local.map(normalizeLocalHistoryMovie);
+  const showCheckNotice = useCallback((text: string, hasNew: boolean) => {
+    setCheckNotice({ text, hasNew });
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
     }
-
-    setMovies(loadedMovies);
-    setIsLoading(false);
-
-    // Chỉ kiểm tra tập mới đối với những phim có cờ isLatestEpisode === true
-    if (loadedMovies.some((m) => m.isLatestEpisode)) {
-      if (options?.forceCheckUpdates) {
-        invalidateEpisodeUpdateCache();
-      }
-      setIsCheckingUpdates(true);
-      try {
-        const updates = await checkHistoryNewEpisodes(loadedMovies);
-        if (reqId !== requestIdRef.current) return;
-        setMovies((prev) => applyEpisodeUpdates(prev, updates));
-      } finally {
-        if (reqId === requestIdRef.current) {
-          setIsCheckingUpdates(false);
-        }
-      }
-    }
+    noticeTimerRef.current = setTimeout(() => {
+      setCheckNotice(null);
+    }, 6000);
   }, []);
+
+  const loadHistory = useCallback(
+    async (options?: { bypassCache?: boolean; forceCheckUpdates?: boolean }) => {
+      const reqId = ++requestIdRef.current;
+      const isManualCheck = options?.forceCheckUpdates === true;
+
+      // Đảm bảo mọi cập nhật state diễn ra bất đồng bộ để tránh cascading renders trong useEffect
+      await Promise.resolve();
+      if (reqId !== requestIdRef.current) return;
+
+      const userId = getUserId();
+      setCurrentUserId(userId);
+      setError(null);
+      if (isManualCheck) {
+        setCheckNotice(null);
+        setIsCheckingUpdates(true);
+      }
+
+      let loadedMovies: Movie[] = [];
+
+      if (userId) {
+        const onlineItems = await fetchUserHistory(userId, undefined, {
+          bypassCache: options?.bypassCache,
+        });
+        if (reqId !== requestIdRef.current) return;
+        if (Array.isArray(onlineItems)) {
+          loadedMovies = onlineItems.map(mapWatchHistoryItemToMovie);
+        } else {
+          setError('Không thể tải lịch sử từ Supabase Cloud. Vui lòng kiểm tra kết nối mạng và thử lại.');
+          setIsLoading(false);
+          setIsCheckingUpdates(false);
+          return;
+        }
+      } else {
+        const local = getHistory();
+        loadedMovies = local.map(normalizeLocalHistoryMovie);
+      }
+
+      setMovies(loadedMovies);
+      setIsLoading(false);
+
+      // Tự động: chỉ kiểm tra phim có isLatestEpisode === true.
+      // Thủ công (bấm nút "Kiểm tra tập mới"): luôn kiểm tra (fallback 15 phim gần nhất nếu lịch sử cũ chưa có cờ) + hiện kết quả.
+      const shouldCheck = isManualCheck
+        ? loadedMovies.length > 0
+        : loadedMovies.some((m) => m.isLatestEpisode);
+
+      if (shouldCheck) {
+        setIsCheckingUpdates(true);
+        try {
+          const summary = await checkHistoryNewEpisodesWithSummary(loadedMovies, {
+            forceRefresh: isManualCheck,
+            includeUnflaggedFallback: isManualCheck,
+          });
+          if (reqId !== requestIdRef.current) return;
+          setMovies((prev) => applyEpisodeUpdates(prev, summary.updates));
+
+          if (isManualCheck) {
+            if (summary.newCount > 0) {
+              showCheckNotice(
+                `Đã kiểm tra ${summary.checkedCount} phim — tìm thấy ${summary.newCount} phim có tập mới!`,
+                true
+              );
+            } else {
+              showCheckNotice(
+                `Đã kiểm tra ${summary.checkedCount} phim — hiện chưa có tập mới hơn.`,
+                false
+              );
+            }
+          }
+        } finally {
+          if (reqId === requestIdRef.current) {
+            setIsCheckingUpdates(false);
+          }
+        }
+      } else if (isManualCheck) {
+        setIsCheckingUpdates(false);
+        showCheckNotice('Chưa có phim nào trong lịch sử để kiểm tra.', false);
+      }
+    },
+    [showCheckNotice]
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -108,6 +153,9 @@ export default function HistoryPage() {
     window.addEventListener('movie-user-changed', handleUserSwitch);
     return () => {
       clearTimeout(timer);
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+      }
       requestIdRef.current += 1;
       window.removeEventListener('storage', handleReload);
       window.removeEventListener('movie-history-changed', handleReload);
@@ -227,13 +275,13 @@ export default function HistoryPage() {
               <>
                 <button
                   type="button"
-                  onClick={() => loadHistory({ bypassCache: true, forceCheckUpdates: true })}
+                  onClick={() => void loadHistory({ bypassCache: true, forceCheckUpdates: true })}
                   disabled={isCheckingUpdates || isLoading}
                   className="flex items-center gap-1.5 px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white rounded-lg transition-colors text-sm disabled:opacity-50 cursor-pointer"
                   title="Làm mới danh sách & kiểm tra tập mới"
                 >
-                  <RefreshCw className={`w-4 h-4 ${isCheckingUpdates ? 'animate-spin' : ''}`} />
-                  <span className="hidden sm:inline">Kiểm tra tập mới</span>
+                  <RefreshCw className={`w-4 h-4 ${isCheckingUpdates ? 'animate-spin text-orange-400' : ''}`} />
+                  <span>{isCheckingUpdates ? 'Đang kiểm tra...' : 'Kiểm tra tập mới'}</span>
                 </button>
                 <button
                   type="button"
@@ -255,6 +303,34 @@ export default function HistoryPage() {
             </Link>
           </div>
         </header>
+
+        {/* Check result notice banner */}
+        {checkNotice && (
+          <div
+            className={`mb-6 px-4 py-3 rounded-xl border flex items-center justify-between gap-3 text-sm ${
+              checkNotice.hasNew
+                ? 'bg-orange-950/40 border-orange-700/50 text-orange-200'
+                : 'bg-zinc-900/90 border-zinc-800 text-zinc-300'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              {checkNotice.hasNew ? (
+                <Sparkles className="w-4 h-4 text-orange-400 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              )}
+              <span>{checkNotice.text}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCheckNotice(null)}
+              className="text-zinc-400 hover:text-white cursor-pointer"
+              aria-label="Đóng thông báo"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Error banner */}
         {error && (

@@ -83,7 +83,8 @@ function inferSourceFromServerName(
 
 async function getCachedMovieDetail(
   slug: string,
-  source: 'phimapi' | 'ophim' | 'nguonc' | 'vsmov'
+  source: 'phimapi' | 'ophim' | 'nguonc' | 'vsmov',
+  forceRefresh = false
 ): Promise<Movie | null> {
   const now = Date.now();
   if (detailCache.size > 500) {
@@ -93,9 +94,11 @@ async function getCachedMovieDetail(
   }
 
   const cacheKey = `${source}:${slug}`;
-  const cached = detailCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) {
-    return cached.movie;
+  if (!forceRefresh) {
+    const cached = detailCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.movie;
+    }
   }
 
   const movie = await movieRepository.getMovieDetails(slug, source).catch(() => null);
@@ -134,7 +137,10 @@ function findTargetServer(
   return servers[0];
 }
 
-async function evaluateItemUpdate(item: CheckUpdateItemInput): Promise<HistoryEpisodeUpdate> {
+async function evaluateItemUpdate(
+  item: CheckUpdateItemInput,
+  forceRefresh = false
+): Promise<HistoryEpisodeUpdate> {
   const rawSource = String(item.source || 'phimapi').toLowerCase();
   const baseSource = (ALLOWED_SOURCES.has(rawSource) ? rawSource : 'phimapi') as
     | 'phimapi'
@@ -143,7 +149,7 @@ async function evaluateItemUpdate(item: CheckUpdateItemInput): Promise<HistoryEp
     | 'vsmov';
   const targetSource = inferSourceFromServerName(baseSource, item.serverName);
 
-  const movie = await getCachedMovieDetail(item.slug, targetSource);
+  const movie = await getCachedMovieDetail(item.slug, targetSource, forceRefresh);
   if (!movie || !movie.servers || movie.servers.length === 0) {
     return {
       slug: item.slug,
@@ -152,7 +158,30 @@ async function evaluateItemUpdate(item: CheckUpdateItemInput): Promise<HistoryEp
     };
   }
 
-  const server = findTargetServer(movie.servers, item.serverName, item.serverIndex ?? 0);
+  let serversToSearch: ServerData[] = movie.servers;
+  const requestedServerIdx = item.serverIndex ?? 0;
+
+  // Bản ghi cũ chưa lưu serverName nhưng đang xem ở server phụ (serverIndex >= số server của nguồn chính PhimAPI)
+  if (!item.serverName && targetSource === 'phimapi' && requestedServerIdx >= movie.servers.length) {
+    const [ophimMovie, nguoncMovie, vsmovMovie] = await Promise.all([
+      getCachedMovieDetail(item.slug, 'ophim', forceRefresh),
+      getCachedMovieDetail(item.slug, 'nguonc', forceRefresh),
+      getCachedMovieDetail(item.slug, 'vsmov', forceRefresh),
+    ]);
+    const merged: ServerData[] = [...movie.servers];
+    for (const extraMovie of [ophimMovie, nguoncMovie, vsmovMovie]) {
+      if (extraMovie?.servers?.length) {
+        for (const s of extraMovie.servers) {
+          if (!merged.some((existing) => existing.serverName === s.serverName)) {
+            merged.push(s);
+          }
+        }
+      }
+    }
+    serversToSearch = merged;
+  }
+
+  const server = findTargetServer(serversToSearch, item.serverName, requestedServerIdx);
   const episodes = server?.episodes || [];
   const currentTotal = episodes.length;
 
@@ -237,6 +266,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const rawItems = Array.isArray(body?.items) ? body.items : [];
+    const forceRefresh = Boolean(body?.forceRefresh);
 
     const validItems: CheckUpdateItemInput[] = [];
     const seen = new Set<string>();
@@ -262,7 +292,9 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: true, updates: {} }, { headers: CORS_HEADERS });
     }
 
-    const evaluated = await runWithConcurrency(validItems, CONCURRENCY_LIMIT, evaluateItemUpdate);
+    const evaluated = await runWithConcurrency(validItems, CONCURRENCY_LIMIT, (item) =>
+      evaluateItemUpdate(item, forceRefresh)
+    );
     const updates: Record<string, HistoryEpisodeUpdate> = {};
     for (const res of evaluated) {
       updates[res.slug] = res;
@@ -273,7 +305,7 @@ export async function POST(request: NextRequest) {
       {
         headers: {
           ...CORS_HEADERS,
-          'Cache-Control': 'private, max-age=120',
+          'Cache-Control': forceRefresh ? 'no-store' : 'private, max-age=120',
         },
       }
     );

@@ -3,6 +3,20 @@ import type { HistoryEpisodeUpdate } from '@/app/api/history/check-updates/route
 
 export type { HistoryEpisodeUpdate };
 
+export interface CheckUpdatesOptions {
+  /** Bỏ qua cache client & server để kiểm tra trực tiếp từ nguồn phim */
+  forceRefresh?: boolean;
+  /** Khi bấm thủ công mà chưa có phim nào gắn cờ isLatestEpisode (dữ liệu cũ), fallback kiểm tra tối đa 15 phim gần nhất */
+  includeUnflaggedFallback?: boolean;
+}
+
+export interface CheckUpdatesSummary {
+  updates: Record<string, HistoryEpisodeUpdate>;
+  checkedCount: number;
+  newCount: number;
+  usedFallback: boolean;
+}
+
 const CLIENT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 phút cache phía client
 const updateCache = new Map<string, { data: HistoryEpisodeUpdate; expiresAt: number }>();
 const inFlightBatchMap = new Map<string, Promise<Record<string, HistoryEpisodeUpdate>>>();
@@ -32,29 +46,46 @@ export function invalidateEpisodeUpdateCache(slug?: string) {
 }
 
 /**
- * Kiểm tra tập mới cho danh sách lịch sử phim:
- * CHỈ truy vấn những phim có `isLatestEpisode === true`.
- * Sử dụng cache 5 phút + gộp request trùng (deduplication) để tối ưu hiệu năng.
+ * Kiểm tra tập mới cho danh sách lịch sử phim với kết quả tóm tắt chi tiết.
+ * - Mặc định (tự động): CHỈ truy vấn những phim có `isLatestEpisode === true`.
+ * - Thủ công (`includeUnflaggedFallback: true`): nếu chưa có phim nào có cờ `isLatestEpisode`
+ *   (ví dụ lịch sử cũ trước migration), tự động kiểm tra tối đa 15 phim gần nhất.
  */
-export async function checkHistoryNewEpisodes(
-  movies: Movie[]
-): Promise<Record<string, HistoryEpisodeUpdate>> {
+export async function checkHistoryNewEpisodesWithSummary(
+  movies: Movie[],
+  options?: CheckUpdatesOptions
+): Promise<CheckUpdatesSummary> {
   if (typeof window === 'undefined' || !Array.isArray(movies) || movies.length === 0) {
-    return {};
+    return { updates: {}, checkedCount: 0, newCount: 0, usedFallback: false };
   }
 
-  const latestMovies = movies.filter((m) => m.isLatestEpisode === true).slice(0, 20);
-  if (latestMovies.length === 0) {
-    return {};
+  const flaggedMovies = movies.filter((m) => m.isLatestEpisode === true).slice(0, 20);
+  let targetMovies = flaggedMovies;
+  let usedFallback = false;
+
+  if (targetMovies.length === 0 && options?.includeUnflaggedFallback) {
+    targetMovies = movies.filter((m) => Boolean(m?.slug)).slice(0, 15);
+    usedFallback = targetMovies.length > 0;
+  }
+
+  if (targetMovies.length === 0) {
+    return { updates: {}, checkedCount: 0, newCount: 0, usedFallback: false };
+  }
+
+  const forceRefresh = options?.forceRefresh === true;
+  if (forceRefresh) {
+    for (const m of targetMovies) {
+      invalidateEpisodeUpdateCache(m.slug);
+    }
   }
 
   const now = Date.now();
   const result: Record<string, HistoryEpisodeUpdate> = {};
   const toFetch: Movie[] = [];
 
-  for (const movie of latestMovies) {
+  for (const movie of targetMovies) {
     const key = buildCacheKey(movie);
-    const cached = updateCache.get(key);
+    const cached = !forceRefresh ? updateCache.get(key) : undefined;
     if (cached && cached.expiresAt > now) {
       result[movie.slug] = cached.data;
     } else {
@@ -62,60 +93,83 @@ export async function checkHistoryNewEpisodes(
     }
   }
 
-  if (toFetch.length === 0) {
-    return result;
-  }
+  let fetchedUpdates: Record<string, HistoryEpisodeUpdate> = {};
+  if (toFetch.length > 0) {
+    const batchKey =
+      (forceRefresh ? 'fresh::' : '') +
+      toFetch
+        .map(buildCacheKey)
+        .sort()
+        .join(';;');
 
-  const batchKey = toFetch
-    .map(buildCacheKey)
-    .sort()
-    .join(';;');
+    let fetchPromise = !forceRefresh ? inFlightBatchMap.get(batchKey) : undefined;
+    if (!fetchPromise) {
+      fetchPromise = (async () => {
+        try {
+          const res = await fetch('/api/history/check-updates', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            cache: forceRefresh ? 'no-store' : 'default',
+            body: JSON.stringify({
+              forceRefresh,
+              items: toFetch.map((m) => ({
+                slug: m.slug,
+                source: m.source || 'phimapi',
+                serverIndex: m.serverIndex ?? 0,
+                serverName: m.serverName || null,
+                episodeIndex: m.episodeIndex ?? 0,
+                episodeSlug: m.lastEpisodeSlug || null,
+                episodeName: m.lastEpisodeName || null,
+                totalEpisodes: m.totalEpisodes ?? 0,
+              })),
+            }),
+          });
+          if (!res.ok) return {};
+          const data = await res.json();
+          const updates: Record<string, HistoryEpisodeUpdate> = data?.updates || {};
+          const expiresAt = Date.now() + CLIENT_CACHE_TTL_MS;
 
-  let fetchPromise = inFlightBatchMap.get(batchKey);
-  if (!fetchPromise) {
-    fetchPromise = (async () => {
-      try {
-        const res = await fetch('/api/history/check-updates', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            items: toFetch.map((m) => ({
-              slug: m.slug,
-              source: m.source || 'phimapi',
-              serverIndex: m.serverIndex ?? 0,
-              serverName: m.serverName || null,
-              episodeIndex: m.episodeIndex ?? 0,
-              episodeSlug: m.lastEpisodeSlug || null,
-              episodeName: m.lastEpisodeName || null,
-              totalEpisodes: m.totalEpisodes ?? 0,
-            })),
-          }),
-        });
-        if (!res.ok) return {};
-        const data = await res.json();
-        const updates: Record<string, HistoryEpisodeUpdate> = data?.updates || {};
-        const expiresAt = Date.now() + CLIENT_CACHE_TTL_MS;
-
-        for (const m of toFetch) {
-          const itemUpdate = updates[m.slug];
-          if (itemUpdate) {
-            updateCache.set(buildCacheKey(m), { data: itemUpdate, expiresAt });
+          for (const m of toFetch) {
+            const itemUpdate = updates[m.slug];
+            if (itemUpdate) {
+              updateCache.set(buildCacheKey(m), { data: itemUpdate, expiresAt });
+            }
           }
+          return updates;
+        } catch (err) {
+          console.warn('[HistoryUpdates] Không thể kiểm tra tập mới:', err);
+          return {};
+        } finally {
+          inFlightBatchMap.delete(batchKey);
         }
-        return updates;
-      } catch (err) {
-        console.warn('[HistoryUpdates] Không thể kiểm tra tập mới:', err);
-        return {};
-      } finally {
-        inFlightBatchMap.delete(batchKey);
-      }
-    })();
+      })();
 
-    inFlightBatchMap.set(batchKey, fetchPromise);
+      inFlightBatchMap.set(batchKey, fetchPromise);
+    }
+
+    fetchedUpdates = await fetchPromise;
   }
 
-  const fetchedUpdates = await fetchPromise;
-  return { ...result, ...fetchedUpdates };
+  const mergedUpdates = { ...result, ...fetchedUpdates };
+  const newCount = Object.values(mergedUpdates).filter((u) => u?.hasNewEpisode).length;
+
+  return {
+    updates: mergedUpdates,
+    checkedCount: targetMovies.length,
+    newCount,
+    usedFallback,
+  };
+}
+
+/**
+ * Wrapper gọn cho các nơi chỉ cần map updates (vd: ContinueWatching).
+ */
+export async function checkHistoryNewEpisodes(
+  movies: Movie[],
+  options?: CheckUpdatesOptions
+): Promise<Record<string, HistoryEpisodeUpdate>> {
+  const { updates } = await checkHistoryNewEpisodesWithSummary(movies, options);
+  return updates;
 }
 
 /**
