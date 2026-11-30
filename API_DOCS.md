@@ -14,11 +14,10 @@ Tài liệu chi tiết về hệ thống API Lịch sử xem phim (Watch History
    * `position` và `duration` được tính bằng **mili-giây (ms)** dưới dạng số nguyên (`Long` trong Kotlin / Java, `number` trong TypeScript).
    * Ví dụ: 55 phút 43 giây = `3343000` (ms).
 
-3. **Cơ chế quản lý Tập phim (Episode Handling)**:
-   * **`episodeSlug` KHÔNG lưu trong cơ sở dữ liệu (Database)** và **KHÔNG trả về từ API lịch sử**.
-   * Client (Web / Android / iOS) lấy `episodeSlug` trực tiếp từ:
-     $$\text{episodeSlug} = \text{movie.servers}[\text{serverIndex}].\text{episodes}[\text{episodeIndex}].\text{slug}$$
-   * Request gửi lên sử dụng `episodeIndex` (chỉ số 0-indexed của tập phim trong server đang chọn).
+3. **Cơ chế quản lý Tập phim & Theo dõi Tập mới (Episode & Latest Tracking)**:
+   * Hệ thống lưu cả `serverIndex`, `serverName`, `episodeIndex`, `episodeSlug`, `episodeName`, `isLatestEpisode` và `totalEpisodes` (tương thích ngược với các client cũ chỉ gửi `serverIndex` + `episodeIndex`).
+   * `isLatestEpisode = true` đánh dấu người dùng đã xem đến tập mới nhất hiện có trên server đó; khi tải danh sách lịch sử, client chỉ truy vấn `POST /api/history/check-updates` cho những phim có `isLatestEpisode = true` để kiểm tra xem đã có tập mới hơn hay chưa.
+   * Client có thể dùng `episodeSlug` trực tiếp hoặc lấy từ `movie.servers[serverIndex].episodes[episodeIndex].slug`.
 
 ---
 
@@ -41,12 +40,21 @@ Content-Type: application/json
 | `slug` | string | **Bắt buộc** | Slug định danh phim (ví dụ: `sat-thu-noi-tro-vo-toi-la-sat-thu`) |
 | `source` | string | **Bắt buộc** | Nguồn phim (`phimapi`, `ophim`, `nguonc`, `vsmov`) |
 | `serverIndex` | integer | Tùy chọn | Vị trí server đang xem (mặc định: `0`) |
+| `serverName` | string | Tùy chọn | Tên server đang xem (giúp khôi phục chính xác nếu danh sách server thay đổi) |
 | `episodeIndex` | integer | Tùy chọn | Vị trí tập phim trong server đang xem (0-indexed, mặc định: `0`) |
+| `episodeSlug` | string | Tùy chọn | Slug thực tế của tập phim (vd: `tap-08`, `full`) |
+| `episodeName` | string | Tùy chọn | Tên hiển thị của tập phim (vd: `08`, `Full`) |
+| `isLatestEpisode` | boolean | Tùy chọn | `true` nếu tập đang lưu là tập mới nhất hiện tại của phim trên server đó |
+| `totalEpisodes` | integer | Tùy chọn | Tổng số tập hiện có trên server tại thời điểm lưu |
 | `position` | integer (Long) | **Bắt buộc** | Thời điểm đã xem tính bằng **mili-giây** (ví dụ: `3343061`) |
 | `duration` | integer (Long) | Tùy chọn | Tổng thời lượng video tính bằng **mili-giây** (ví dụ: `3754040`) |
+| `unit` | `'ms'` \| `'s'` | Tùy chọn | Truyền `'ms'` (hoặc `positionMs`/`durationMs`) để server lưu đúng mili-giây không qua heuristic |
 | `movieName` | string | Tùy chọn | Tên phim |
 | `posterUrl` | string | Tùy chọn | URL ảnh poster |
 | `thumbUrl` | string | Tùy chọn | URL ảnh thumbnail / backdrop |
+
+> [!TIP]
+> `POST /api/history` và `POST /api/history/user/{id}` cũng hỗ trợ **Batch Upsert** bằng cách truyền `{ "items": [ ... ] }` (tối đa 50 phim/request) để đồng bộ lịch sử cục bộ lên Cloud trong 1 request duy nhất.
 
 > [!NOTE]
 > Server có cơ chế bảo vệ: Nếu gửi `position <= 0` trong khi bản ghi trong DB đã có tiến độ xem $> 0$, server sẽ tự động giữ nguyên tiến độ cũ để tránh việc mở trang vô tình xóa mất lịch sử của người dùng.
@@ -178,8 +186,51 @@ Response:
 Dành riêng cho client truyền `userId` trực tiếp qua đường dẫn URL:
 
 * `GET /api/history/user/{id}`: Lấy danh sách lịch sử theo `userId` (hỗ trợ query `?slug=...` và `?limit=...`).
-* `POST /api/history/user/{id}`: Upsert lịch sử theo `userId` (Body không cần truyền `userId`).
+* `POST /api/history/user/{id}`: Upsert lịch sử theo `userId` (Body không cần truyền `userId`, hỗ trợ cả 1 phim hoặc batch `items`).
 * `DELETE /api/history/user/{id}`: Xóa lịch sử theo `userId` (hỗ trợ query `?slug=...`).
+
+---
+
+### 2.5. Kiểm tra tập mới cho các phim đã xem đến tập mới nhất
+
+* **Endpoint**: `POST /api/history/check-updates`
+* **Mô tả**: Nhận tối đa 20 phim có `isLatestEpisode = true`, truy vấn chi tiết phim (có cache 5 phút phía server) và trả về thông tin phim nào đã có tập mới hơn để UI hiển thị dấu `NEW`.
+
+#### Request Body:
+```json
+{
+  "items": [
+    {
+      "slug": "sat-thu-noi-tro-vo-toi-la-sat-thu",
+      "source": "phimapi",
+      "serverIndex": 0,
+      "serverName": "#Hà Nội (Vietsub) (Nguồn Chính - PhimAPI)",
+      "episodeIndex": 7,
+      "episodeSlug": "tap-08",
+      "episodeName": "08",
+      "totalEpisodes": 8
+    }
+  ]
+}
+```
+
+#### Response (200 OK):
+```json
+{
+  "success": true,
+  "updates": {
+    "sat-thu-noi-tro-vo-toi-la-sat-thu": {
+      "slug": "sat-thu-noi-tro-vo-toi-la-sat-thu",
+      "hasNewEpisode": true,
+      "latestEpisodeName": "Tập 9",
+      "latestEpisodeSlug": "tap-09",
+      "latestEpisodeIndex": 8,
+      "totalEpisodes": 9,
+      "episodeCurrent": "Tập 9"
+    }
+  }
+}
+```
 
 ---
 

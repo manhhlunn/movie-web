@@ -75,10 +75,26 @@ export interface Movie {
   /** Watch progress fields */
   movieName?: string;
   serverIndex?: number;
+  serverName?: string;
   episodeIndex?: number;
   lastEpisodeSlug?: string;
+  lastEpisodeName?: string;
+  /** Playback position in seconds (normalized across Local and Cloud modes) */
   lastTime?: number;
+  /** Playback duration in seconds (normalized across Local and Cloud modes) */
   lastDuration?: number;
+  /** True if the watched episode was the latest available episode when saved */
+  isLatestEpisode?: boolean;
+  /** Total episodes available on the active server when saved */
+  totalEpisodes?: number;
+  /** ISO timestamp or epoch ms of when this movie was last watched */
+  watchedAt?: string;
+  /** Runtime flag populated by episode-update checker when a newer episode is released */
+  hasNewEpisode?: boolean;
+  /** Name of the newly released latest episode (e.g. "Tập 12") */
+  latestEpisodeName?: string;
+  /** Slug of the newly released latest episode */
+  latestEpisodeSlug?: string;
 }
 
 export interface MovieListResult {

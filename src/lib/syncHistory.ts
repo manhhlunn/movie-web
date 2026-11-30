@@ -1,20 +1,30 @@
+import { invalidateEpisodeUpdateCache } from '@/lib/historyUpdates';
+
 export interface WatchHistoryItem {
   id?: number | string;
   syncId?: string;
   sync_id?: string;
   userId?: string | null;
   user_id?: string | null;
-  deviceId?: string | null;
-  device_id?: string | null;
   slug: string;
   source: string;
   serverIndex: number;
   server_index?: number;
+  serverName?: string | null;
+  server_name?: string | null;
   episodeIndex: number;
   episode_index?: number;
   episodeSlug?: string | null;
   episode_slug?: string | null;
+  episodeName?: string | null;
+  episode_name?: string | null;
+  isLatestEpisode?: boolean;
+  is_latest_episode?: boolean;
+  totalEpisodes?: number;
+  total_episodes?: number;
+  /** Thời điểm đã xem (mili-giây từ API Cloud) */
   position: number;
+  /** Tổng thời lượng video (mili-giây từ API Cloud) */
   duration: number;
   movieName?: string | null;
   movie_name?: string | null;
@@ -32,32 +42,24 @@ export interface SyncHistoryParams {
   slug: string;
   source: string;
   serverIndex: number;
+  serverName?: string;
   episodeIndex: number;
   episodeSlug?: string;
+  episodeName?: string;
+  isLatestEpisode?: boolean;
+  totalEpisodes?: number;
+  /** Vị trí phát hiện tại (giây) từ Web Player */
   position: number;
+  /** Tổng thời lượng video (giây) từ Web Player */
   duration?: number;
   movieName?: string;
   posterUrl?: string;
   thumbUrl?: string;
   resetPosition?: boolean;
+  updatedAt?: string;
 }
 
-const DEVICE_ID_KEY = 'movie_web_device_id';
 const USER_ID_KEY = 'movie_web_user_id';
-
-export function getDeviceId(): string {
-  if (typeof window === 'undefined') return '';
-  let deviceId = localStorage.getItem(DEVICE_ID_KEY);
-  if (!deviceId) {
-    if (typeof crypto !== 'undefined' && crypto.randomUUID) {
-      deviceId = crypto.randomUUID();
-    } else {
-      deviceId = `dev_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
-    }
-    localStorage.setItem(DEVICE_ID_KEY, deviceId);
-  }
-  return deviceId;
-}
 
 export function getUserId(): string | null {
   if (typeof window === 'undefined') return null;
@@ -69,6 +71,7 @@ export function setUserId(userId: string | null) {
   lastSyncedMap.clear();
   userHistoryCache.clear();
   inFlightFetches.clear();
+  invalidateEpisodeUpdateCache();
   if (userId && userId.trim()) {
     localStorage.setItem(USER_ID_KEY, userId.trim());
   } else {
@@ -77,15 +80,27 @@ export function setUserId(userId: string | null) {
   window.dispatchEvent(new CustomEvent('movie-user-changed', { detail: userId?.trim() || null }));
 }
 
-// Memory cache of last synced position per movie to prevent redundant network calls
-const lastSyncedMap = new Map<string, { position: number; timestamp: number }>();
+// Memory cache of last synced state per movie to prevent redundant network calls
+const lastSyncedMap = new Map<
+  string,
+  {
+    position: number;
+    serverIndex: number;
+    episodeIndex: number;
+    isLatestEpisode: boolean;
+    timestamp: number;
+  }
+>();
 
 // Short-term cache & in-flight deduplication for fetchUserHistory (3s TTL)
 const FETCH_CACHE_TTL_MS = 3000;
-const userHistoryCache = new Map<string, { data: any; timestamp: number }>();
-const inFlightFetches = new Map<string, Promise<any>>();
+const userHistoryCache = new Map<
+  string,
+  { data: WatchHistoryItem[] | WatchHistoryItem | null; timestamp: number }
+>();
+const inFlightFetches = new Map<string, Promise<WatchHistoryItem[] | WatchHistoryItem | null>>();
 
-function invalidateUserHistoryCache(userId?: string) {
+export function invalidateUserHistoryCache(userId?: string) {
   if (!userId) {
     userHistoryCache.clear();
     return;
@@ -97,127 +112,176 @@ function invalidateUserHistoryCache(userId?: string) {
   }
 }
 
+function toMsPayload(params: SyncHistoryParams) {
+  const positionMs = Math.max(0, Math.round((Number(params.position) || 0) * 1000));
+  const durationMs = Math.max(0, Math.round((Number(params.duration) || 0) * 1000));
+  return {
+    slug: params.slug,
+    source: params.source || 'phimapi',
+    serverIndex: params.serverIndex,
+    ...(params.serverName ? { serverName: params.serverName } : {}),
+    episodeIndex: params.episodeIndex,
+    ...(params.episodeSlug ? { episodeSlug: params.episodeSlug } : {}),
+    ...(params.episodeName ? { episodeName: params.episodeName } : {}),
+    isLatestEpisode: Boolean(params.isLatestEpisode),
+    totalEpisodes: Math.max(0, Math.floor(Number(params.totalEpisodes) || 0)),
+    position: positionMs,
+    duration: durationMs,
+    positionMs,
+    durationMs,
+    unit: 'ms' as const,
+    movieName: params.movieName,
+    posterUrl: params.posterUrl,
+    thumbUrl: params.thumbUrl,
+    ...(params.resetPosition ? { resetPosition: true } : {}),
+    ...(params.updatedAt ? { updatedAt: params.updatedAt } : {}),
+  };
+}
+
 /**
- * Sync watch history to online API (Throttled: at most once every 10 seconds per movie unless forced)
+ * Sync watch history to online API (Throttled: at most once every 10 seconds per movie unless forced or episode/server changed)
  */
 export async function syncWatchHistory(params: SyncHistoryParams, force = false): Promise<boolean> {
   if (typeof window === 'undefined') return false;
 
-  const userId = getUserId() || undefined;
-  // Chỉ đồng bộ lên Supabase khi người dùng đã nhập userId
+  const userId = getUserId();
   if (!userId) return false;
 
   const now = Date.now();
   const lastSync = lastSyncedMap.get(params.slug);
+  const isLatest = Boolean(params.isLatestEpisode);
 
   if (!force && lastSync) {
     const elapsed = now - lastSync.timestamp;
     const posDiff = Math.abs(params.position - lastSync.position);
-    // Only sync if at least 10s passed and position advanced by at least 5s
-    if (elapsed < 10000 || posDiff < 5) {
+    const sameTrack =
+      lastSync.serverIndex === params.serverIndex &&
+      lastSync.episodeIndex === params.episodeIndex &&
+      lastSync.isLatestEpisode === isLatest;
+
+    // Chỉ throttle nếu cùng server/tập và chưa qua 10s hoặc vị trí thay đổi < 5 giây
+    if (sameTrack && (elapsed < 10000 || posDiff < 5)) {
       return false;
     }
   }
 
   lastSyncedMap.set(params.slug, {
     position: params.position,
+    serverIndex: params.serverIndex,
+    episodeIndex: params.episodeIndex,
+    isLatestEpisode: isLatest,
     timestamp: now,
   });
 
   if (force) {
     invalidateUserHistoryCache(userId);
   }
+  invalidateEpisodeUpdateCache(params.slug);
 
   try {
-    const res = await fetch('/api/history', {
+    const res = await fetch(`/api/history/user/${encodeURIComponent(userId)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        userId,
-        slug: params.slug,
-        source: params.source,
-        serverIndex: params.serverIndex,
-        episodeIndex: params.episodeIndex,
-        episodeSlug: params.episodeSlug,
-        position: params.position,
-        duration: params.duration,
-        movieName: params.movieName,
-        posterUrl: params.posterUrl,
-        thumbUrl: params.thumbUrl,
-        ...(params.resetPosition ? { resetPosition: true } : {}),
-      }),
+      body: JSON.stringify(toMsPayload(params)),
       // Keep alive so request completes even if user closes the tab
       keepalive: true,
     });
 
     if (res.ok) {
-      invalidateUserHistoryCache(userId);
+      const data = await res.json().catch(() => null);
+      if (data?.success) {
+        invalidateUserHistoryCache(userId);
+        return true;
+      }
     }
-    return res.ok;
+    return false;
   } catch (err) {
-    // Non-blocking error handling
     console.warn('[SyncHistory] Network error syncing watch history:', err);
     return false;
   }
 }
 
 /**
- * Fetch online watch history for a specific movie or all movies (chỉ khi có userId)
+ * Batch sync danh sách phim (vd: gộp lịch sử từ bộ nhớ máy lên Supabase Cloud trong 1 request duy nhất)
  */
-export async function fetchOnlineWatchHistory(slug?: string, limit = 50): Promise<WatchHistoryItem[] | WatchHistoryItem | null> {
-  if (typeof window === 'undefined') return null;
-
-  const userId = getUserId();
-  if (!userId) return null;
+export async function syncBatchWatchHistory(
+  userId: string,
+  items: SyncHistoryParams[],
+  options?: { skipExisting?: boolean }
+): Promise<{ success: boolean; syncedCount: number }> {
+  if (typeof window === 'undefined' || !userId || items.length === 0) {
+    return { success: false, syncedCount: 0 };
+  }
 
   try {
-    const params = new URLSearchParams();
-    params.set('userId', userId);
-    if (slug) params.set('slug', slug);
-    if (limit) params.set('limit', String(limit));
+    const res = await fetch(`/api/history/user/${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: items.slice(0, 50).map(toMsPayload),
+        skipExisting: options?.skipExisting ?? true,
+      }),
+    });
 
-    const res = await fetch(`/api/history?${params.toString()}`);
-    if (!res.ok) return null;
-
-    const data = await res.json();
-    if (slug) {
-      return data.item || null;
+    if (!res.ok) {
+      return { success: false, syncedCount: 0 };
     }
-    return data.items || [];
+    const data = await res.json();
+    if (!data?.success) {
+      return { success: false, syncedCount: 0 };
+    }
+
+    invalidateUserHistoryCache(userId);
+    invalidateEpisodeUpdateCache();
+    window.dispatchEvent(new CustomEvent('movie-history-changed'));
+    return {
+      success: true,
+      syncedCount: Number(data.syncedCount) ?? 0,
+    };
   } catch (err) {
-    console.warn('[SyncHistory] Error fetching online watch history:', err);
-    return null;
+    console.warn('[SyncHistory] Error batch syncing watch history:', err);
+    return { success: false, syncedCount: 0 };
   }
 }
 
 /**
  * Fetch online watch history directly by User ID from /api/history/user/[id]
  * Includes in-flight request deduplication and 3s TTL cache.
+ * Trả về `null` khi lỗi mạng / Supabase chưa cấu hình, trả về `[]` khi thành công nhưng chưa có dữ liệu.
  */
-export async function fetchUserHistory(userId: string, slug?: string): Promise<WatchHistoryItem[] | WatchHistoryItem | null> {
+export async function fetchUserHistory(
+  userId: string,
+  slug?: string,
+  options?: { bypassCache?: boolean }
+): Promise<WatchHistoryItem[] | WatchHistoryItem | null> {
   if (!userId) return null;
   const cacheKey = `${userId}:${slug || '__all__'}`;
   const now = Date.now();
 
-  const cached = userHistoryCache.get(cacheKey);
-  if (cached && now - cached.timestamp < FETCH_CACHE_TTL_MS) {
-    return cached.data;
-  }
+  if (!options?.bypassCache) {
+    const cached = userHistoryCache.get(cacheKey);
+    if (cached && now - cached.timestamp < FETCH_CACHE_TTL_MS) {
+      return cached.data;
+    }
 
-  const existingPromise = inFlightFetches.get(cacheKey);
-  if (existingPromise) {
-    return existingPromise;
+    const existingPromise = inFlightFetches.get(cacheKey);
+    if (existingPromise) {
+      return existingPromise;
+    }
   }
 
   const fetchPromise = (async () => {
     try {
       const url = `/api/history/user/${encodeURIComponent(userId)}${slug ? `?slug=${encodeURIComponent(slug)}` : ''}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) return null;
       const data = await res.json();
-      const result = slug ? data.item || null : data.items || [];
+      if (data?.success === false) {
+        return null;
+      }
+      const result = slug ? data.item || null : Array.isArray(data.items) ? data.items : [];
       userHistoryCache.set(cacheKey, { data: result, timestamp: Date.now() });
       return result;
     } catch (err) {
@@ -233,73 +297,30 @@ export async function fetchUserHistory(userId: string, slug?: string): Promise<W
 }
 
 /**
- * Insert or upsert watch history directly by User ID to /api/history/user/[id]
- */
-export async function insertUserHistory(userId: string, params: SyncHistoryParams): Promise<boolean> {
-  if (!userId) return false;
-  try {
-    const res = await fetch(`/api/history/user/${encodeURIComponent(userId)}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(params),
-      keepalive: true,
-    });
-    if (res.ok) {
-      invalidateUserHistoryCache(userId);
-    }
-    return res.ok;
-  } catch (err) {
-    console.warn('[SyncHistory] Error inserting history by user ID:', err);
-    return false;
-  }
-}
-
-/**
- * Delete watch history online (chỉ khi có userId)
- */
-export async function deleteOnlineWatchHistory(slug?: string): Promise<boolean> {
-  if (typeof window === 'undefined') return false;
-
-  const userId = getUserId();
-  if (!userId) return false;
-
-  try {
-    const params = new URLSearchParams();
-    params.set('userId', userId);
-    if (slug) params.set('slug', slug);
-
-    const res = await fetch(`/api/history?${params.toString()}`, {
-      method: 'DELETE',
-    });
-
-    if (res.ok) {
-      invalidateUserHistoryCache(userId);
-    }
-    return res.ok;
-  } catch (err) {
-    console.warn('[SyncHistory] Error deleting online watch history:', err);
-    return false;
-  }
-}
-
-/**
  * Delete watch history directly by User ID from /api/history/user/[id]
  */
 export async function deleteUserHistory(userId: string, slug?: string): Promise<boolean> {
   if (!userId) return false;
+  // Xóa cache ngay trước khi gọi API để ngăn race condition trả dữ liệu cũ
+  invalidateUserHistoryCache(userId);
+  if (slug) {
+    lastSyncedMap.delete(slug);
+    invalidateEpisodeUpdateCache(slug);
+  } else {
+    lastSyncedMap.clear();
+    invalidateEpisodeUpdateCache();
+  }
+
   try {
     const url = `/api/history/user/${encodeURIComponent(userId)}${slug ? `?slug=${encodeURIComponent(slug)}` : ''}`;
     const res = await fetch(url, { method: 'DELETE' });
-    if (res.ok) {
-      invalidateUserHistoryCache(userId);
-    }
-    return res.ok;
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    if (data?.success === false) return false;
+    invalidateUserHistoryCache(userId);
+    return true;
   } catch (err) {
     console.warn('[SyncHistory] Error deleting user history:', err);
     return false;
   }
 }
-
-

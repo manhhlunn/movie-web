@@ -28,7 +28,8 @@ import {
   clearHistoryCleanupSaveSuppression,
 } from '@/lib/userStore';
 import { getUserId, fetchUserHistory } from '@/lib/syncHistory';
-import { isEpisodeMatch } from '@/lib/episodeUtils';
+import { computeWatchedEpisodeMeta, isEpisodeMatch } from '@/lib/episodeUtils';
+import { cloudMsToSeconds } from '@/lib/historyMapper';
 import { useRouter } from 'next/navigation';
 import { useVideoHotkeys } from '@/presentation/hooks/useVideoHotkeys';
 import { QualitySelector } from '@/presentation/components/player/QualitySelector';
@@ -99,14 +100,23 @@ function persistWatchProgress({
   allowZeroPosition?: boolean;
   resetPosition?: boolean;
 }) {
+  const meta =
+    movie && Array.isArray(movie.servers) && movie.servers.length > 0
+      ? computeWatchedEpisodeMeta(movie, serverIndex, episodeIndex, episodeSlug)
+      : null;
+
   if (!getUserId()) {
     try {
       localStorage.setItem(
         `watch-progress-${movieSlug}`,
         JSON.stringify({
-          episodeSlug,
+          episodeSlug: meta?.episodeSlug || episodeSlug,
+          episodeName: meta?.episodeName || undefined,
           serverIndex,
+          serverName: meta?.serverName || undefined,
           episodeIndex,
+          isLatestEpisode: meta?.isLatestEpisode ?? false,
+          totalEpisodes: meta?.totalEpisodes ?? 0,
           time,
           duration,
           updatedAt: Date.now(),
@@ -119,15 +129,24 @@ function persistWatchProgress({
   const movieWithSource = source && !movie.source ? { ...movie, source } : movie;
   addToHistory(
     movieWithSource,
-    episodeSlug,
+    meta?.episodeSlug || episodeSlug,
     time,
     duration,
     serverIndex,
     episodeIndex,
     force,
-    allowZeroPosition || resetPosition
-      ? { allowZeroPosition, resetPosition }
-      : undefined
+    {
+      allowZeroPosition,
+      resetPosition,
+      ...(meta
+        ? {
+            isLatestEpisode: meta.isLatestEpisode,
+            totalEpisodes: meta.totalEpisodes,
+            serverName: meta.serverName,
+            episodeName: meta.episodeName || undefined,
+          }
+        : {}),
+    }
   );
 }
 
@@ -710,11 +729,25 @@ function HLSPlayer({
       saveCurrentProgress(true);
     };
 
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        saveCurrentProgress(true);
+      }
+    };
+
+    const handlePageHide = () => {
+      saveCurrentProgress(true);
+    };
+
     video.addEventListener('pause', handlePause);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', handlePageHide);
 
     return () => {
       clearInterval(interval);
       video.removeEventListener('pause', handlePause);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', handlePageHide);
       if (latestPlaybackRef && movieSlug && episodeSlug) {
         latestPlaybackRef.current = {
           movieSlug,
@@ -791,35 +824,39 @@ function HLSPlayer({
       }
     };
 
-    // Kiểm tra nhanh localStorage trước (khi chưa nhập ID)
-    try {
-      const savedData = localStorage.getItem(`watch-progress-${movieSlug}`);
-      if (savedData) {
-        const progress = JSON.parse(savedData);
-        if (
-          isEpisodeMatch(progress.episodeSlug, episodeSlug, isSingle) &&
-          progress.time > 3 &&
-          (!progress.duration || progress.time < progress.duration * 0.95)
-        ) {
-          targetResumeRef.current = progress.time;
-        }
-      } else {
-        const historyStr = localStorage.getItem('user_history');
-        if (historyStr) {
-          const historyList = JSON.parse(historyStr);
-          const found = Array.isArray(historyList) ? historyList.find((m: any) => m.slug === movieSlug) : null;
-          if (found && found.lastTime > 3) {
-            const isMatch =
-              isSingle ||
-              (found.serverIndex === serverIndex && found.episodeIndex === episodeIndex) ||
-              (found.lastEpisodeSlug && isEpisodeMatch(found.lastEpisodeSlug, episodeSlug, isSingle));
-            if (isMatch && (!found.lastDuration || found.lastTime < found.lastDuration * 0.95)) {
-              targetResumeRef.current = found.lastTime;
+    const activeUserId = getUserId();
+
+    // CHỈ đọc localStorage khi CHƯA nhập ID (tránh rò rỉ tiến độ local sang tài khoản Cloud)
+    if (!activeUserId) {
+      try {
+        const savedData = localStorage.getItem(`watch-progress-${movieSlug}`);
+        if (savedData) {
+          const progress = JSON.parse(savedData);
+          if (
+            isEpisodeMatch(progress.episodeSlug, episodeSlug, isSingle) &&
+            progress.time > 3 &&
+            (!progress.duration || progress.time < progress.duration * 0.95)
+          ) {
+            targetResumeRef.current = progress.time;
+          }
+        } else {
+          const historyStr = localStorage.getItem('user_history');
+          if (historyStr) {
+            const historyList = JSON.parse(historyStr);
+            const found = Array.isArray(historyList) ? historyList.find((m: any) => m.slug === movieSlug) : null;
+            if (found && found.lastTime > 3) {
+              const isMatch =
+                isSingle ||
+                (found.serverIndex === serverIndex && found.episodeIndex === episodeIndex) ||
+                (found.lastEpisodeSlug && isEpisodeMatch(found.lastEpisodeSlug, episodeSlug, isSingle));
+              if (isMatch && (!found.lastDuration || found.lastTime < found.lastDuration * 0.95)) {
+                targetResumeRef.current = found.lastTime;
+              }
             }
           }
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
 
     // Lấy tiến độ đã lưu cho tập phim này
     if (
@@ -836,9 +873,8 @@ function HLSPlayer({
         doSeek(targetResumeRef.current);
       }
     } else if (movieSlug && episodeSlug) {
-      const activeUserId = getUserId();
       if (activeUserId) {
-        // NẾU ĐÃ NHẬP ID: Lấy tiến độ trực tiếp từ Supabase API
+        // NẾU ĐÃ NHẬP ID: Lấy tiến độ trực tiếp từ Supabase API (đơn vị mili-giây -> giây)
         fetchUserHistory(activeUserId, movieSlug)
           .then((item: any) => {
             isHistoryFetchingRef.current = false;
@@ -846,15 +882,16 @@ function HLSPlayer({
             if (item) {
               const savedServerIdx = item.serverIndex ?? item.server_index ?? 0;
               const savedEpIdx = item.episodeIndex ?? item.episode_index ?? 0;
+              const savedEpSlug = item.episodeSlug ?? item.episode_slug;
               const isMatch =
                 isSingle ||
                 (savedServerIdx === serverIndex && savedEpIdx === episodeIndex) ||
-                (item.episodeSlug && isEpisodeMatch(item.episodeSlug, episodeSlug, isSingle));
+                (savedEpSlug && isEpisodeMatch(savedEpSlug, episodeSlug, isSingle));
 
               if (isMatch) {
-                const raw = Number(item.position) || 0;
-                const sec = raw >= 1000 ? raw / 1000 : raw;
-                if (sec > 3) {
+                const sec = cloudMsToSeconds(item.position);
+                const durSec = cloudMsToSeconds(item.duration);
+                if (sec > 3 && (!durSec || sec < durSec * 0.95)) {
                   targetResumeRef.current = sec;
                   doSeek(sec);
                 }

@@ -4,84 +4,63 @@ import { useEffect, useState } from 'react';
 import { Movie } from '@/domain/entities/Movie';
 import { getHistory, removeFromHistory } from '@/lib/userStore';
 import { getUserId, fetchUserHistory } from '@/lib/syncHistory';
+import {
+  buildWatchHref,
+  mapWatchHistoryItemToMovie,
+  normalizeLocalHistoryMovie,
+} from '@/lib/historyMapper';
+import { formatEpisodeLabel } from '@/lib/episodeUtils';
+import { applyEpisodeUpdates, checkHistoryNewEpisodes } from '@/lib/historyUpdates';
 import Image from 'next/image';
 import Link from 'next/link';
-import { Play, X } from 'lucide-react';
+import { Play, X, ChevronRight, Sparkles } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { normalizeImageUrl } from '@/lib/utils';
-
-function formatEpisodeDisplay(slug?: string | null): string {
-  if (!slug) return '';
-  const clean = slug.replace(/^tap[-_]?/i, '').replace(/^ep[-_]?/i, '');
-  return clean || slug;
-}
 
 export default function ContinueWatching() {
   const [history, setHistory] = useState<Movie[]>([]);
 
-  const handleRemove = (e: React.MouseEvent, slug: string) => {
+  const handleRemove = async (e: React.MouseEvent, slug: string) => {
     e.preventDefault();
     e.stopPropagation();
-    removeFromHistory(slug);
+    const prevSnapshot = history;
     setHistory((prev) => prev.filter((m) => m.slug !== slug));
+    const ok = await removeFromHistory(slug);
+    if (!ok) {
+      setHistory(prevSnapshot);
+    }
   };
 
   useEffect(() => {
+    let activeRequestId = 0;
+
     const refreshHistory = async () => {
+      const reqId = ++activeRequestId;
       const userId = getUserId();
+      let loaded: Movie[] = [];
+
       if (userId) {
-        // LẤY LỊCH SỬ TRỰC TIẾP TỪ SUPABASE API THEO ID
         const onlineItems = await fetchUserHistory(userId);
+        if (reqId !== activeRequestId) return;
         if (Array.isArray(onlineItems)) {
-          const movies: Movie[] = onlineItems.map((item: any) => ({
-            id: String(item.id || item.slug),
-            name: item.movie_name || item.movieName || item.slug,
-            movieName: item.movie_name || item.movieName || item.slug,
-            slug: item.slug,
-            originName: '',
-            type: 'single',
-            posterUrl: normalizeImageUrl(item.poster_url || item.posterUrl || item.thumb_url || item.thumbUrl),
-            thumbUrl: normalizeImageUrl(item.thumb_url || item.thumbUrl || item.poster_url || item.posterUrl),
-            year: 0,
-            quality: 'HD',
-            lang: '',
-            episodeCurrent: (item.episodeSlug || item.episode_slug)
-              ? `Tập ${(item.episodeSlug || item.episode_slug).replace('tap-', '')}`
-              : `Tập ${(item.episodeIndex ?? item.episode_index ?? 0) + 1}`,
-            episodeTotal: '',
-            time: '',
-            description: '',
-            categories: [],
-            countries: [],
-            actors: [],
-            directors: [],
-            tmdbVoteAverage: 0,
-            imdbRating: 0,
-            imdbId: '',
-            imdbVoteCount: 0,
-            source: item.source as any,
-            serverIndex: item.server_index ?? item.serverIndex ?? 0,
-            episodeIndex: item.episodeIndex ?? item.episode_index ?? 0,
-            lastEpisodeSlug:
-              item.episodeSlug ||
-              item.episode_slug ||
-              `tap-${(item.episodeIndex ?? item.episode_index ?? 0) + 1}`,
-            lastTime: Number(item.position) || 0,
-            lastDuration: Number(item.duration) || 0,
-          }));
-          setHistory(movies.slice(0, 12));
+          loaded = onlineItems.map(mapWatchHistoryItemToMovie).slice(0, 12);
+        } else {
+          // Lỗi kết nối Cloud -> không ghi đè dữ liệu local
           return;
         }
+      } else {
+        const data = getHistory();
+        loaded = data.map(normalizeLocalHistoryMovie).slice(0, 12);
       }
 
-      // Chưa nhập ID: Lấy lịch sử từ localStorage
-      const data = getHistory();
-      const normalizedData = data.map((m) => ({
-        ...m,
-        posterUrl: normalizeImageUrl(m.posterUrl || m.thumbUrl),
-        thumbUrl: normalizeImageUrl(m.thumbUrl || m.posterUrl),
-      }));
-      setHistory(normalizedData.slice(0, 12));
+      setHistory(loaded);
+
+      // Kiểm tra tập mới không chặn UI (chỉ cho những phim đang dừng ở tập mới nhất)
+      if (loaded.some((m) => m.isLatestEpisode)) {
+        const updates = await checkHistoryNewEpisodes(loaded);
+        if (reqId !== activeRequestId) return;
+        setHistory((prev) => applyEpisodeUpdates(prev, updates));
+      }
     };
 
     const handleVisibilityChange = () => {
@@ -97,6 +76,7 @@ export default function ContinueWatching() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      activeRequestId++;
       window.removeEventListener('storage', refreshHistory);
       window.removeEventListener('movie-history-changed', refreshHistory);
       window.removeEventListener('movie-user-changed', refreshHistory);
@@ -114,36 +94,37 @@ export default function ContinueWatching() {
           <span className="inline-block w-1 h-6 bg-red-600 rounded-full mr-3" />
           Tiếp tục xem
         </h2>
+        <Link
+          href="/lich-su"
+          className="flex items-center gap-1 text-xs sm:text-sm font-medium text-zinc-400 hover:text-white transition-colors"
+        >
+          <span>Xem tất cả</span>
+          <ChevronRight className="w-4 h-4" />
+        </Link>
       </div>
 
       <div className="relative">
-        <div 
+        <div
           className="flex gap-4 overflow-x-auto pb-6 pt-2 scrollbar-hide px-4 sm:px-6"
           style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
         >
           {history.map((movie) => {
-            const hasProgress = !!movie.lastEpisodeSlug;
-            const watchParams = new URLSearchParams();
-            if (movie.source) watchParams.set('source', movie.source);
-            if (typeof movie.serverIndex === 'number' && movie.serverIndex >= 0) {
-              watchParams.set('server', String(movie.serverIndex));
-            }
-            const watchQuery = watchParams.toString() ? `?${watchParams.toString()}` : '';
+            const hasProgress = Boolean(
+              movie.lastEpisodeSlug || typeof movie.episodeIndex === 'number'
+            );
+            const href = buildWatchHref(movie);
+            const episodeDisplay = formatEpisodeLabel(
+              movie.lastEpisodeName || movie.lastEpisodeSlug,
+              movie.episodeIndex
+            );
 
-            const detailParams = new URLSearchParams();
-            if (movie.source) detailParams.set('source', movie.source);
-            const detailQuery = detailParams.toString() ? `?${detailParams.toString()}` : '';
-
-            const href = hasProgress 
-              ? `/xem-phim/${movie.slug}/${movie.lastEpisodeSlug}${watchQuery}` 
-              : `/phim/${movie.slug}${detailQuery}`;
-
-            const hasPlayPosition = !!(movie.lastTime && movie.lastTime > 0);
-            const percent = (hasPlayPosition && movie.lastDuration && movie.lastDuration > 0)
-              ? Math.min(100, Math.max(3, Math.round((movie.lastTime! / movie.lastDuration!) * 100)))
-              : hasPlayPosition
-                ? 25
-                : 0;
+            const hasPlayPosition = Boolean(movie.lastTime && movie.lastTime > 0);
+            const percent =
+              hasPlayPosition && movie.lastDuration && movie.lastDuration > 0
+                ? Math.min(100, Math.max(3, Math.round((movie.lastTime! / movie.lastDuration!) * 100)))
+                : hasPlayPosition
+                  ? 25
+                  : 0;
 
             return (
               <motion.div
@@ -152,11 +133,11 @@ export default function ContinueWatching() {
                 animate={{ opacity: 1, y: 0 }}
                 className="flex-none w-64 md:w-80 group relative"
               >
-                {/* Quick remove button - placed outside Link to maintain valid HTML5 */}
+                {/* Quick remove button - luôn hiện rõ trên mobile, hiện khi hover trên desktop */}
                 <button
                   type="button"
                   onClick={(e) => handleRemove(e, movie.slug)}
-                  className="absolute top-2 right-2 w-7 h-7 bg-black/70 hover:bg-red-600 text-zinc-300 hover:text-white rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-all z-20 shadow-lg cursor-pointer"
+                  className="absolute top-2 right-2 w-7 h-7 bg-black/75 hover:bg-red-600 text-zinc-200 hover:text-white rounded-full flex items-center justify-center opacity-90 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 transition-all z-20 shadow-lg cursor-pointer"
                   title="Xóa khỏi danh sách xem tiếp"
                   aria-label={`Xóa ${movie.name} khỏi danh sách xem tiếp`}
                 >
@@ -180,11 +161,29 @@ export default function ContinueWatching() {
                       </div>
                     </div>
 
+                    {/* Dấu NEW khi phim đã có tập mới hơn */}
+                    {movie.hasNewEpisode && (
+                      <div
+                        className="absolute top-2 left-2 z-10 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-gradient-to-r from-red-600 to-orange-500 text-[10px] font-black text-white uppercase tracking-wider shadow-lg shadow-red-600/50 ring-1 ring-white/25"
+                        title={
+                          movie.latestEpisodeName
+                            ? `Có tập mới: ${movie.latestEpisodeName}`
+                            : 'Có tập mới'
+                        }
+                      >
+                        <span className="relative flex h-1.5 w-1.5">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75" />
+                          <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-white" />
+                        </span>
+                        <span>NEW</span>
+                      </div>
+                    )}
+
                     {/* Progress Bar (only if has progress > 0) */}
                     {hasProgress && percent > 0 && (
                       <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20">
-                        <div 
-                          className="h-full bg-red-600 transition-all duration-300" 
+                        <div
+                          className="h-full bg-red-600 transition-all duration-300"
                           style={{ width: `${percent}%` }}
                         />
                       </div>
@@ -195,13 +194,21 @@ export default function ContinueWatching() {
                     <h3 className="text-white font-bold text-sm md:text-base truncate group-hover:text-red-500 transition-colors">
                       {movie.name}
                     </h3>
-                    <p className="text-zinc-500 text-xs font-medium uppercase tracking-wider">
-                      {hasProgress
-                        ? percent > 0
-                          ? `Tiếp tục: Tập ${formatEpisodeDisplay(movie.lastEpisodeSlug)} (${percent}%)`
-                          : `Tiếp tục: Tập ${formatEpisodeDisplay(movie.lastEpisodeSlug)}`
-                        : 'Xem ngay'}
-                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-zinc-500 text-xs font-medium uppercase tracking-wider truncate">
+                        {hasProgress
+                          ? percent > 0
+                            ? `Tiếp tục: ${episodeDisplay} (${percent}%)`
+                            : `Tiếp tục: ${episodeDisplay}`
+                          : 'Xem ngay'}
+                      </p>
+                      {movie.hasNewEpisode && movie.latestEpisodeName && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-400 shrink-0">
+                          <Sparkles className="w-3 h-3" />
+                          {movie.latestEpisodeName}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </Link>
               </motion.div>

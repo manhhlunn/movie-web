@@ -12,7 +12,8 @@ import { cn, sanitizeHtml } from '@/lib/utils';
 import { useState, useEffect } from 'react';
 import { toggleFavorite, isFavorite, getHistory } from '@/lib/userStore';
 import { getUserId, fetchUserHistory } from '@/lib/syncHistory';
-import { getEpisodeSlugFromDetail } from '@/lib/episodeUtils';
+import { formatEpisodeLabel, getEpisodeSlugFromDetail } from '@/lib/episodeUtils';
+import { cloudMsToSeconds } from '@/lib/historyMapper';
 
 import { useSearchParams } from 'next/navigation';
 
@@ -53,7 +54,13 @@ export default function MovieDetailClient({
     enabled: !!movie,
   });
   const { data: mdlData } = useMdlReviewLink(movie);
-  const [watchProgress, setWatchProgress] = useState<{ episodeSlug: string; time: number; serverIndex?: number } | null>(null);
+  const [watchProgress, setWatchProgress] = useState<{
+    episodeSlug: string;
+    episodeLabel: string;
+    time: number;
+    serverIndex?: number;
+    episodeIndex?: number;
+  } | null>(null);
   const [isBookmarked, setIsBookmarked] = useState(false);
   const [loadingActorId, setLoadingActorId] = useState<number | string | null>(null);
 
@@ -71,62 +78,121 @@ export default function MovieDetailClient({
   const combinedServers = movie?.servers || [];
 
   useEffect(() => {
-    const activeUserId = getUserId();
-    if (activeUserId) {
-      fetchUserHistory(activeUserId, slug).then((item: any) => {
+    let isCancelled = false;
+
+    const loadUserStates = async () => {
+      // Luôn cập nhật trạng thái Yêu thích bất kể đang đăng nhập User ID hay không
+      setIsBookmarked(isFavorite(slug));
+
+      const activeUserId = getUserId();
+      if (activeUserId) {
+        const item: any = await fetchUserHistory(activeUserId, slug);
+        if (isCancelled) return;
         if (item) {
           const sIdx = item.serverIndex ?? item.server_index ?? 0;
+          const sName = item.serverName ?? item.server_name ?? null;
           const epIdx = item.episodeIndex ?? item.episode_index ?? 0;
+          const savedEpSlug = item.episodeSlug || item.episode_slug;
+          const savedEpName = item.episodeName || item.episode_name;
           const targetSlug =
-            item.episodeSlug ||
-            item.episode_slug ||
-            getEpisodeSlugFromDetail(movie, sIdx, epIdx);
-          const pos = Number(item.position) || 0;
-          const sec = pos >= 1000 ? pos / 1000 : pos;
+            savedEpSlug || getEpisodeSlugFromDetail(movie, sIdx, epIdx, sName);
+          const sec = cloudMsToSeconds(item.position);
           if (targetSlug) {
-            setWatchProgress({ episodeSlug: targetSlug, time: sec, serverIndex: sIdx });
+            setWatchProgress({
+              episodeSlug: targetSlug,
+              episodeLabel: formatEpisodeLabel(savedEpName || targetSlug, epIdx),
+              time: sec,
+              serverIndex: sIdx,
+              episodeIndex: epIdx,
+            });
+            return;
           }
         }
-      });
-    } else {
-      queueMicrotask(() => {
+        setWatchProgress(null);
+      } else {
+        let resolved: {
+          episodeSlug: string;
+          episodeLabel: string;
+          time: number;
+          serverIndex?: number;
+          episodeIndex?: number;
+        } | null = null;
+
         const saved = localStorage.getItem(`watch-progress-${slug}`);
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
             if (parsed?.episodeSlug) {
               let sIdx = typeof parsed.serverIndex === 'number' ? parsed.serverIndex : undefined;
-              if (sIdx === undefined) {
+              let epIdx = typeof parsed.episodeIndex === 'number' ? parsed.episodeIndex : undefined;
+              let epName = parsed.episodeName as string | undefined;
+              if (sIdx === undefined || epIdx === undefined) {
                 const history = getHistory();
                 const found = history.find((m) => m.slug === slug);
-                if (found && typeof found.serverIndex === 'number') {
-                  sIdx = found.serverIndex;
+                if (found) {
+                  if (sIdx === undefined && typeof found.serverIndex === 'number') {
+                    sIdx = found.serverIndex;
+                  }
+                  if (epIdx === undefined && typeof found.episodeIndex === 'number') {
+                    epIdx = found.episodeIndex;
+                  }
+                  if (!epName && found.lastEpisodeName) {
+                    epName = found.lastEpisodeName;
+                  }
                 }
               }
-              setWatchProgress({ ...parsed, serverIndex: sIdx });
+              resolved = {
+                episodeSlug: parsed.episodeSlug,
+                episodeLabel: formatEpisodeLabel(epName || parsed.episodeSlug, epIdx),
+                time: Number(parsed.time) || 0,
+                serverIndex: sIdx,
+                episodeIndex: epIdx,
+              };
             }
           } catch {}
-        } else {
+        }
+
+        if (!resolved) {
           const history = getHistory();
           const found = history.find((m) => m.slug === slug);
           if (found && found.lastEpisodeSlug) {
-            setWatchProgress({
+            resolved = {
               episodeSlug: found.lastEpisodeSlug,
+              episodeLabel: formatEpisodeLabel(
+                found.lastEpisodeName || found.lastEpisodeSlug,
+                found.episodeIndex
+              ),
               time: found.lastTime ?? 0,
               serverIndex: found.serverIndex ?? 0,
-            });
+              episodeIndex: found.episodeIndex,
+            };
           }
         }
-        setIsBookmarked(isFavorite(slug));
-      });
-    }
+
+        if (!isCancelled) {
+          setWatchProgress(resolved);
+        }
+      }
+    };
+
+    loadUserStates();
+
     const handleFavChange = () => setIsBookmarked(isFavorite(slug));
-    window.addEventListener('storage', handleFavChange);
+    const handleHistoryOrUserChange = () => {
+      loadUserStates();
+    };
+
+    window.addEventListener('storage', handleHistoryOrUserChange);
     window.addEventListener('movie-favorites-changed', handleFavChange);
+    window.addEventListener('movie-history-changed', handleHistoryOrUserChange);
+    window.addEventListener('movie-user-changed', handleHistoryOrUserChange);
 
     return () => {
-      window.removeEventListener('storage', handleFavChange);
+      isCancelled = true;
+      window.removeEventListener('storage', handleHistoryOrUserChange);
       window.removeEventListener('movie-favorites-changed', handleFavChange);
+      window.removeEventListener('movie-history-changed', handleHistoryOrUserChange);
+      window.removeEventListener('movie-user-changed', handleHistoryOrUserChange);
     };
   }, [slug, movie]);
 
@@ -284,16 +350,19 @@ export default function MovieDetailClient({
               )}
               {watchProgress && (
                 <Link
-                  href={`/xem-phim/${slug}/${watchProgress.episodeSlug}?${new URLSearchParams({
+                  href={`/xem-phim/${slug}/${encodeURIComponent(watchProgress.episodeSlug)}?${new URLSearchParams({
                     ...(sourceParam ? { source: sourceParam } : {}),
                     ...(typeof watchProgress.serverIndex === 'number' && watchProgress.serverIndex >= 0
                       ? { server: String(watchProgress.serverIndex) }
+                      : {}),
+                    ...(typeof watchProgress.episodeIndex === 'number' && watchProgress.episodeIndex >= 0
+                      ? { epIdx: String(watchProgress.episodeIndex) }
                       : {}),
                   }).toString()}`}
                   className="inline-flex items-center justify-center px-8 py-3.5 bg-zinc-800 text-white font-semibold rounded-lg hover:bg-zinc-700 transition-colors shadow-lg border border-zinc-700"
                 >
                   <Play className="w-5 h-5 mr-2" />
-                  Xem Tiếp ({watchProgress.episodeSlug})
+                  Xem Tiếp ({watchProgress.episodeLabel || watchProgress.episodeSlug})
                 </Link>
               )}
               <button

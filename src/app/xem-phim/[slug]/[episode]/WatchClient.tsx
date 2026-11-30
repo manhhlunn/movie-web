@@ -68,6 +68,13 @@ export default function WatchClient({
   const searchParams = useSearchParams();
   const sourceParam = (searchParams.get('source') as 'ophim' | 'phimapi' | 'nguonc' | 'vsmov') || initialMovie?.source || 'phimapi';
   const serverParam = searchParams.get('server') || searchParams.get('sv') || searchParams.get('serverIndex');
+  const epIdxParam = searchParams.get('epIdx');
+  const parsedUrlEpIdx = useMemo(() => {
+    if (!epIdxParam) return null;
+    const trimmed = String(epIdxParam).trim();
+    return /^\d+$/.test(trimmed) ? parseInt(trimmed, 10) : null;
+  }, [epIdxParam]);
+  const [hasUserChangedEpisode, setHasUserChangedEpisode] = useState(false);
 
   const { data: movie, isLoading: isMovieLoading } = useMovieDetails(slug, sourceParam, {
     initialData: initialMovie,
@@ -96,7 +103,8 @@ export default function WatchClient({
   const [historyRestoreState, setHistoryRestoreState] = useState<{
     done: boolean;
     savedServerIdx: number | null;
-  }>({ done: false, savedServerIdx: null });
+    savedServerName: string | null;
+  }>({ done: false, savedServerIdx: null, savedServerName: null });
 
   const parsedUrlServerIdx = useMemo(() => {
     if (!serverParam) return null;
@@ -123,10 +131,13 @@ export default function WatchClient({
 
   const [selectedServerName, setSelectedServerName] = useState<string | undefined>(undefined);
 
-  // Sync state cleanly when episode prop changes
-  if (prevEpisodeProp !== episode) {
+  const [prevSlugProp, setPrevSlugProp] = useState(slug);
+  // Sync state cleanly when slug/episode prop changes
+  if (prevSlugProp !== slug || prevEpisodeProp !== episode) {
+    setPrevSlugProp(slug);
     setPrevEpisodeProp(episode);
     setCurrentEpisodeSlug(episode);
+    setHasUserChangedEpisode(false);
   }
 
   // Đồng bộ tiêu đề trang theo phim và tập đang xem
@@ -157,32 +168,11 @@ export default function WatchClient({
 
     const restoreServerFromHistory = async () => {
       let savedServerIdx: number | undefined;
+      let savedServerName: string | undefined;
 
-      // 1. Kiểm tra localStorage watch-progress
-      try {
-        const savedProgress = localStorage.getItem(`watch-progress-${slug}`);
-        if (savedProgress) {
-          const p = JSON.parse(savedProgress);
-          if (typeof p.serverIndex === 'number' && p.serverIndex >= 0) {
-            savedServerIdx = p.serverIndex;
-          }
-        }
-      } catch {}
-
-      // 2. Kiểm tra localStorage user_history
-      if (savedServerIdx === undefined) {
-        try {
-          const historyList = getHistory();
-          const found = historyList.find((m) => m.slug === slug);
-          if (found && typeof found.serverIndex === 'number' && found.serverIndex >= 0) {
-            savedServerIdx = found.serverIndex;
-          }
-        } catch {}
-      }
-
-      // 3. Nếu đã đăng nhập ID, lấy từ Supabase
       const userId = getUserId();
       if (userId) {
+        // ĐÃ ĐĂNG NHẬP ID: CHỈ lấy từ Supabase Cloud, tuyệt đối không đọc localStorage cũ
         try {
           const item: any = await fetchUserHistory(userId, slug);
           if (item && !isCancelled) {
@@ -190,31 +180,78 @@ export default function WatchClient({
             if (typeof sIdx === 'number' && sIdx >= 0) {
               savedServerIdx = sIdx;
             }
+            const sName = item.serverName ?? item.server_name;
+            if (typeof sName === 'string' && sName.trim()) {
+              savedServerName = sName.trim();
+            }
           }
         } catch {}
+      } else {
+        // CHƯA ĐĂNG NHẬP ID: Lấy từ localStorage (watch-progress -> user_history)
+        try {
+          const savedProgress = localStorage.getItem(`watch-progress-${slug}`);
+          if (savedProgress) {
+            const p = JSON.parse(savedProgress);
+            if (typeof p.serverIndex === 'number' && p.serverIndex >= 0) {
+              savedServerIdx = p.serverIndex;
+            }
+            if (typeof p.serverName === 'string' && p.serverName.trim()) {
+              savedServerName = p.serverName.trim();
+            }
+          }
+        } catch {}
+
+        if (savedServerIdx === undefined && !savedServerName) {
+          try {
+            const historyList = getHistory();
+            const found = historyList.find((m) => m.slug === slug);
+            if (found) {
+              if (typeof found.serverIndex === 'number' && found.serverIndex >= 0) {
+                savedServerIdx = found.serverIndex;
+              }
+              if (found.serverName) {
+                savedServerName = found.serverName;
+              }
+            }
+          } catch {}
+        }
       }
 
       if (isCancelled) return;
 
       const normalizedSavedIdx =
         typeof savedServerIdx === 'number' && savedServerIdx >= 0 ? savedServerIdx : null;
+      const normalizedSavedName = savedServerName || null;
 
       await Promise.resolve();
       if (isCancelled) return;
 
-      if (
-        !selectedServerName &&
-        normalizedSavedIdx !== null &&
-        normalizedSavedIdx < combinedMovie.servers.length
-      ) {
-        setSelectedServerName(combinedMovie.servers[normalizedSavedIdx].serverName);
+      if (!selectedServerName) {
+        // Ưu tiên khớp theo serverName trước (tránh lệch khi nguồn thay đổi thứ tự server)
+        const matchedByName = normalizedSavedName
+          ? resolveServerName(combinedMovie.servers, normalizedSavedName, false)
+          : undefined;
+        if (matchedByName) {
+          setSelectedServerName(matchedByName);
+        } else if (
+          normalizedSavedIdx !== null &&
+          normalizedSavedIdx < combinedMovie.servers.length
+        ) {
+          setSelectedServerName(combinedMovie.servers[normalizedSavedIdx].serverName);
+        }
       }
-      setHistoryRestoreState({ done: true, savedServerIdx: normalizedSavedIdx });
+      setHistoryRestoreState({
+        done: true,
+        savedServerIdx: normalizedSavedIdx,
+        savedServerName: normalizedSavedName,
+      });
     };
 
     const fallbackTimer = setTimeout(() => {
       if (!isCancelled) {
-        setHistoryRestoreState((prev) => (prev.done ? prev : { done: true, savedServerIdx: null }));
+        setHistoryRestoreState((prev) =>
+          prev.done ? prev : { done: true, savedServerIdx: null, savedServerName: null }
+        );
       }
     }, 3500);
 
@@ -266,10 +303,12 @@ export default function WatchClient({
   const isWaitingForRestoredExtraServer =
     !serverParam &&
     historyRestoreState.done &&
-    historyRestoreState.savedServerIdx !== null &&
     sourceParam === 'phimapi' &&
     isExtraLoading &&
-    historyRestoreState.savedServerIdx >= (combinedMovie?.servers?.length ?? 0);
+    ((historyRestoreState.savedServerName !== null &&
+      !resolveServerName(combinedMovie?.servers, historyRestoreState.savedServerName, false)) ||
+      (historyRestoreState.savedServerIdx !== null &&
+        historyRestoreState.savedServerIdx >= (combinedMovie?.servers?.length ?? 0)));
 
   const isResolvingTargetServer =
     serverSwitchToken === 0 &&
@@ -310,6 +349,7 @@ export default function WatchClient({
       setServerSwitchToken((prev) => prev + 1);
     }
 
+    setHasUserChangedEpisode(true);
     setCurrentEpisodeSlug(newEpisodeSlug);
     if (targetServerName) {
       setSelectedServerName(targetServerName);
@@ -326,6 +366,28 @@ export default function WatchClient({
   };
 
   const currentServer = combinedMovie?.servers?.[serverIndex];
+
+  // Khi mở từ lịch sử có đính kèm ?epIdx=..., tự động khớp slug thực tế theo episodeIndex
+  // (giải quyết trường hợp bản ghi cũ chưa lưu episode_slug hoặc phim có Tập 0 / OVA / Full)
+  useEffect(() => {
+    if (hasUserChangedEpisode) return;
+    if (isResolvingTargetServer) return;
+    if (parsedUrlEpIdx === null) return;
+    const targetEp = currentServer?.episodes?.[parsedUrlEpIdx];
+    if (!targetEp?.slug) return;
+    if (targetEp.slug !== currentEpisodeSlug && !isEpisodeMatch(targetEp.slug, currentEpisodeSlug)) {
+      let cancelled = false;
+      queueMicrotask(() => {
+        if (!cancelled) {
+          setCurrentEpisodeSlug(targetEp.slug);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [parsedUrlEpIdx, currentServer, isResolvingTargetServer, currentEpisodeSlug, hasUserChangedEpisode]);
+
   const episodeIndex = currentServer?.episodes
     ? Math.max(
         0,
