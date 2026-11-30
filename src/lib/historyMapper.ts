@@ -113,6 +113,9 @@ export function buildWatchHref(movie: Movie, effectiveSource?: string): string {
   if (typeof movie.episodeIndex === 'number' && movie.episodeIndex >= 0) {
     watchParams.set('epIdx', String(movie.episodeIndex));
   }
+  if (movie.hasNewEpisode) {
+    watchParams.set('fresh', '1');
+  }
   const watchQuery = watchParams.toString() ? `?${watchParams.toString()}` : '';
   return `/xem-phim/${movie.slug}/${encodeURIComponent(epSlug)}${watchQuery}`;
 }

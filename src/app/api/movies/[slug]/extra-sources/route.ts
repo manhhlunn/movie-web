@@ -39,6 +39,11 @@ export async function GET(
     return NextResponse.json([], { headers: CORS_HEADERS });
   }
 
+  const isFresh = request.nextUrl.searchParams.get('fresh') === '1';
+  const fetchCacheOptions: RequestInit & { next?: { revalidate: number } } = isFresh
+    ? { cache: 'no-store' }
+    : { next: { revalidate: 120 } };
+
   const extraList: ServerData[] = [];
   const addedServerNames = new Set<string>();
 
@@ -46,21 +51,21 @@ export async function GET(
   const [ophimRes, nguonCRes, vsmovRes] = await Promise.allSettled([
     // 1. OPhim
     fetch(`https://ophim1.com/phim/${encodeURIComponent(slug)}`, {
-      next: { revalidate: 3600 },
+      ...fetchCacheOptions,
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     }).then(async (r) => (r.ok ? r.json() : null)),
 
     // 2. Nguồn C
     fetch(`https://phim.nguonc.com/api/film/${encodeURIComponent(slug)}`, {
-      next: { revalidate: 3600 },
+      ...fetchCacheOptions,
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     }).then(async (r) => (r.ok ? r.json() : null)),
 
     // 3. VSMOV
     fetch(`https://vsmov.com/api/phim/${encodeURIComponent(slug)}`, {
-      next: { revalidate: 3600 },
+      ...fetchCacheOptions,
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     }).then(async (r) => (r.ok ? r.json() : null)),
@@ -156,7 +161,9 @@ export async function GET(
   return NextResponse.json(extraList, {
     headers: {
       ...CORS_HEADERS,
-      'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=1800',
+      'Cache-Control': isFresh
+        ? 'no-store'
+        : 'public, s-maxage=120, stale-while-revalidate=60',
     },
   });
 }

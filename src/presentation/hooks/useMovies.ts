@@ -34,14 +34,15 @@ export function useHomeMovies() {
 export function useMovieDetails(
   slug: string, 
   source: 'phimapi' | 'ophim' | 'nguonc' | 'vsmov' = 'phimapi',
-  options?: { enabled?: boolean; initialData?: Movie | null }
+  options?: { enabled?: boolean; initialData?: Movie | null; forceFresh?: boolean }
 ) {
   return useQuery({
     queryKey: ['movie-detail-v3', slug, source],
     queryFn: () => getMovieDetails(slug, source),
     enabled: !!slug && (options?.enabled ?? true),
-    staleTime: 10 * 60 * 1000,
+    staleTime: options?.forceFresh ? 0 : 2 * 60 * 1000,
     initialData: options?.initialData ?? undefined,
+    initialDataUpdatedAt: options?.forceFresh ? 0 : undefined,
   });
 }
 
@@ -287,18 +288,21 @@ export function useMovieImages(
 
 export function useMovieExtraSources(
   tmdbOrMovie?: Movie['tmdb'] | Movie | null,
-  source: 'phimapi' | 'ophim' | 'nguonc' | 'vsmov' = 'phimapi'
+  source: 'phimapi' | 'ophim' | 'nguonc' | 'vsmov' = 'phimapi',
+  options?: { forceFresh?: boolean }
 ) {
   const tmdb = (tmdbOrMovie && 'tmdb' in tmdbOrMovie) ? tmdbOrMovie.tmdb : (tmdbOrMovie as Movie['tmdb']);
   const imdbId = (tmdbOrMovie && 'imdbId' in tmdbOrMovie) ? tmdbOrMovie.imdbId : undefined;
   const slug = (tmdbOrMovie && 'slug' in tmdbOrMovie) ? tmdbOrMovie.slug : undefined;
+  const forceFresh = options?.forceFresh === true;
 
   return useQuery({
-    queryKey: ['movie-extra-sources-v6', slug, tmdb?.id, imdbId, source],
+    queryKey: ['movie-extra-sources-v7', slug, tmdb?.id, imdbId, source, forceFresh ? 'fresh' : 'cached'],
     queryFn: async (): Promise<ServerData[]> => {
       if (source !== 'phimapi' || !slug) return [];
       try {
-        const res = await fetch(`/api/movies/${encodeURIComponent(slug)}/extra-sources`);
+        const url = `/api/movies/${encodeURIComponent(slug)}/extra-sources${forceFresh ? '?fresh=1' : ''}`;
+        const res = await fetch(url, forceFresh ? { cache: 'no-store' } : undefined);
         if (res.ok) {
           return await res.json();
         }
@@ -308,7 +312,7 @@ export function useMovieExtraSources(
       return [];
     },
     enabled: (!!imdbId || !!tmdb?.id || !!slug) && source === 'phimapi',
-    staleTime: 30 * 60 * 1000, // 30 minutes
+    staleTime: forceFresh ? 0 : 2 * 60 * 1000, // 2 phút để đồng bộ nhanh với check-updates
   });
 }
 

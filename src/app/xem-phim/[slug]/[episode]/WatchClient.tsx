@@ -69,6 +69,7 @@ export default function WatchClient({
   const sourceParam = (searchParams.get('source') as 'ophim' | 'phimapi' | 'nguonc' | 'vsmov') || initialMovie?.source || 'phimapi';
   const serverParam = searchParams.get('server') || searchParams.get('sv') || searchParams.get('serverIndex');
   const epIdxParam = searchParams.get('epIdx');
+  const forceFresh = searchParams.get('fresh') === '1';
   const parsedUrlEpIdx = useMemo(() => {
     if (!epIdxParam) return null;
     const trimmed = String(epIdxParam).trim();
@@ -78,8 +79,11 @@ export default function WatchClient({
 
   const { data: movie, isLoading: isMovieLoading } = useMovieDetails(slug, sourceParam, {
     initialData: initialMovie,
+    forceFresh,
   });
-  const { data: extraSources, isLoading: isExtraLoading } = useMovieExtraSources(movie, sourceParam);
+  const { data: extraSources, isLoading: isExtraLoading } = useMovieExtraSources(movie, sourceParam, {
+    forceFresh,
+  });
 
   const combinedMovie = useMemo(() => {
     if (!movie) return undefined;
