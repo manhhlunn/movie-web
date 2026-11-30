@@ -264,6 +264,7 @@ export default function VideoPlayer({
     setUseIframeFallback(false);
   };
 
+  const normalizedLinkEmbed = (linkEmbed || '').trim();
   const isM3u8Valid = !useIframeFallback && !!(linkM3u8 && linkM3u8.toLowerCase().includes('.m3u8'));
 
   if (isM3u8Valid && linkM3u8) {
@@ -280,7 +281,7 @@ export default function VideoPlayer({
         movie={movie} 
         nextEpisodeUrl={nextEpisodeUrl} 
         onNextEpisode={onNextEpisode} 
-        linkEmbed={linkEmbed}
+        linkEmbed={normalizedLinkEmbed || undefined}
         onSwitchIframe={handleSwitchToIframe}
         isHistorySaveReady={isHistorySaveReady}
         serverSwitchToken={serverSwitchToken}
@@ -290,10 +291,10 @@ export default function VideoPlayer({
     );
   }
 
-  if (linkEmbed) {
+  if (normalizedLinkEmbed) {
     return (
       <IframePlayer 
-        url={linkEmbed} 
+        url={normalizedLinkEmbed} 
         title={title} 
         isFallback={useIframeFallback}
         fallbackReason={fallbackReason}
@@ -2309,7 +2310,10 @@ function IframePlayer({
   lastHandledSwitchTokenRef?: React.RefObject<number>;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const safeUrl = (url || '').replace(/^http:\/\//i, 'https://');
+  const trimmedUrl = (url || '').trim();
+  const safeUrl = trimmedUrl.startsWith('//')
+    ? `https:${trimmedUrl}`
+    : trimmedUrl.replace(/^http:\/\//i, 'https://');
   const movieRef = useRef(movie);
   const lastSavedKeyRef = useRef<string | null>(null);
   const hasMovie = !!movie;
@@ -2393,7 +2397,7 @@ function IframePlayer({
         allowFullScreen
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
         loading="eager"
-        referrerPolicy="no-referrer-when-downgrade"
+        referrerPolicy="strict-origin-when-cross-origin"
       />
       {/* Top Bar của Iframe Player: Luôn hiện badge nguồn & nút chuyển về HLS nếu có */}
       <div className="absolute top-3 left-3 z-20 flex items-center gap-2 pointer-events-auto">
