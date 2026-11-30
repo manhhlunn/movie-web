@@ -10,7 +10,11 @@ import {
   normalizeLocalHistoryMovie,
 } from '@/lib/historyMapper';
 import { formatEpisodeLabel } from '@/lib/episodeUtils';
-import { applyEpisodeUpdates, checkHistoryNewEpisodes } from '@/lib/historyUpdates';
+import {
+  applyEpisodeUpdates,
+  checkHistoryNewEpisodes,
+  isEligibleForAutoUpdateCheck,
+} from '@/lib/historyUpdates';
 import Image from 'next/image';
 import Link from 'next/link';
 import { Play, X, ChevronRight, Sparkles } from 'lucide-react';
@@ -55,8 +59,8 @@ export default function ContinueWatching() {
 
       setHistory(loaded);
 
-      // Kiểm tra tập mới không chặn UI (chỉ cho những phim đang dừng ở tập mới nhất)
-      if (loaded.some((m) => m.isLatestEpisode)) {
+      // Kiểm tra tập mới không chặn UI (phim đang dừng ở tập mới nhất + bản ghi cũ chưa có totalEpisodes)
+      if (loaded.some(isEligibleForAutoUpdateCheck)) {
         const updates = await checkHistoryNewEpisodes(loaded);
         if (reqId !== activeRequestId) return;
         setHistory((prev) => applyEpisodeUpdates(prev, updates));

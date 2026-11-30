@@ -16,8 +16,7 @@ Tài liệu chi tiết về hệ thống API Lịch sử xem phim (Watch History
 
 3. **Cơ chế quản lý Tập phim & Theo dõi Tập mới (Episode & Latest Tracking)**:
    * Hệ thống lưu cả `serverIndex`, `serverName`, `episodeIndex`, `episodeSlug`, `episodeName`, `isLatestEpisode` và `totalEpisodes` (tương thích ngược với các client cũ chỉ gửi `serverIndex` + `episodeIndex`).
-   * `isLatestEpisode = true` đánh dấu người dùng đã xem đến tập mới nhất hiện có trên server đó; khi tải danh sách lịch sử, client chỉ truy vấn `POST /api/history/check-updates` cho những phim có `isLatestEpisode = true` để kiểm tra xem đã có tập mới hơn hay chưa.
-   * Client có thể dùng `episodeSlug` trực tiếp hoặc lấy từ `movie.servers[serverIndex].episodes[episodeIndex].slug`.
+   * Khi tải danh sách lịch sử (Home / `/lich-su`), client tự động gọi `POST /api/history/check-updates` cho các phim bộ (bỏ qua phim lẻ `Full`), so sánh `currentTotal > totalEpisodes` tại thời điểm lưu: kể cả khi người dùng đang xem tập 5/10 mà phim có thêm tập 11 sẽ hiển thị dấu `NEW` (còn nếu vẫn là 10 tập thì không báo nhầm).
 
 ---
 

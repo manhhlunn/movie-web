@@ -11,6 +11,7 @@ import {
   applyEpisodeUpdates,
   checkHistoryNewEpisodesWithSummary,
   invalidateEpisodeUpdateCache,
+  isEligibleForAutoUpdateCheck,
 } from '@/lib/historyUpdates';
 import { Movie } from '@/domain/entities/Movie';
 import MovieCard from '@/presentation/components/MovieCard';
@@ -94,11 +95,11 @@ export default function HistoryPage() {
       setMovies(loadedMovies);
       setIsLoading(false);
 
-      // Tự động: chỉ kiểm tra phim có isLatestEpisode === true.
-      // Thủ công (bấm nút "Kiểm tra tập mới"): luôn kiểm tra (fallback 15 phim gần nhất nếu lịch sử cũ chưa có cờ) + hiện kết quả.
+      // Tự động: kiểm tra phim có isLatestEpisode === true + bản ghi cũ chưa có totalEpisodes.
+      // Thủ công (bấm nút "Kiểm tra tập mới"): luôn kiểm tra + bypass cache + hiện kết quả.
       const shouldCheck = isManualCheck
         ? loadedMovies.length > 0
-        : loadedMovies.some((m) => m.isLatestEpisode);
+        : loadedMovies.some(isEligibleForAutoUpdateCheck);
 
       if (shouldCheck) {
         setIsCheckingUpdates(true);

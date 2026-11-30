@@ -17,6 +17,7 @@ export interface CheckUpdateItemInput {
   episodeIndex?: number;
   episodeSlug?: string | null;
   episodeName?: string | null;
+  isLatestEpisode?: boolean;
   totalEpisodes?: number;
 }
 
@@ -75,8 +76,15 @@ function inferSourceFromServerName(
 ): 'phimapi' | 'ophim' | 'nguonc' | 'vsmov' {
   if (!serverName) return fallbackSource;
   const lower = serverName.toLowerCase();
+  // Kiểm tra PhimAPI / Nguồn Chính TRƯỚC (tránh "nguồn chính" khớp nhầm chuỗi con "nguồn c")
+  if (lower.includes('phimapi') || lower.includes('nguồn chính')) return 'phimapi';
   if (lower.includes('ophim') || lower.includes('nguồn phụ')) return 'ophim';
-  if (lower.includes('nguồn c') || lower.includes('nguonc')) return 'nguonc';
+  if (
+    lower.includes('nguonc') ||
+    /(?:^|[\s(-])nguồn\s*c(?:$|[\s)-])/i.test(lower)
+  ) {
+    return 'nguonc';
+  }
   if (lower.includes('vsmov') || lower.includes('nguồn 4')) return 'vsmov';
   return fallbackSource;
 }
@@ -207,21 +215,36 @@ async function evaluateItemUpdate(
 
   let hasNewEpisode = false;
 
-  if (watchedTotal > 0 && currentTotal > watchedTotal) {
-    hasNewEpisode = true;
-  } else if (watchedTotal === 0 && currentTotal > watchedIdx + 1) {
-    hasNewEpisode = true;
-  } else if (latestNum !== null && watchedNum !== null && latestNum > watchedNum) {
-    hasNewEpisode = true;
-  } else if (
-    latestEp &&
-    item.episodeSlug &&
-    currentTotal >= Math.max(watchedTotal, watchedIdx + 1) &&
-    !isEpisodeMatch(latestEp.slug, item.episodeSlug) &&
-    !isEpisodeMatch(latestEp.name, item.episodeName || item.episodeSlug) &&
-    (latestNum === null || watchedNum === null || latestNum > watchedNum)
-  ) {
-    hasNewEpisode = true;
+  if (watchedTotal > 0) {
+    // Đã lưu tổng số tập tại thời điểm xem (vd: đang xem 5/10 -> watchedTotal = 10):
+    // - Nếu phim vẫn 10 tập -> FALSE (không báo nhầm NEW dù đang ở tập 5)
+    // - Nếu phim lên 11 tập (currentTotal > watchedTotal) -> TRUE (NEW • Tập 11)
+    if (currentTotal > watchedTotal) {
+      hasNewEpisode = true;
+    } else if (
+      item.isLatestEpisode &&
+      latestNum !== null &&
+      watchedNum !== null &&
+      latestNum > watchedNum
+    ) {
+      hasNewEpisode = true;
+    }
+  } else {
+    // Bản ghi cũ chưa có totalEpisodes -> fallback so sánh theo tập đã xem
+    if (currentTotal > watchedIdx + 1) {
+      hasNewEpisode = true;
+    } else if (latestNum !== null && watchedNum !== null && latestNum > watchedNum) {
+      hasNewEpisode = true;
+    } else if (
+      latestEp &&
+      item.episodeSlug &&
+      currentTotal >= watchedIdx + 1 &&
+      !isEpisodeMatch(latestEp.slug, item.episodeSlug) &&
+      !isEpisodeMatch(latestEp.name, item.episodeName || item.episodeSlug) &&
+      (latestNum === null || watchedNum === null || latestNum > watchedNum)
+    ) {
+      hasNewEpisode = true;
+    }
   }
 
   return {
@@ -231,7 +254,7 @@ async function evaluateItemUpdate(
     latestEpisodeSlug: latestEp?.slug,
     latestEpisodeIndex: latest.index >= 0 ? latest.index : undefined,
     totalEpisodes: currentTotal,
-    episodeCurrent: movie.episodeCurrent || latestEpName,
+    episodeCurrent: latestEpName || movie.episodeCurrent,
   };
 }
 
@@ -283,6 +306,7 @@ export async function POST(request: NextRequest) {
         episodeIndex: typeof raw.episodeIndex === 'number' ? raw.episodeIndex : 0,
         episodeSlug: typeof raw.episodeSlug === 'string' ? raw.episodeSlug : null,
         episodeName: typeof raw.episodeName === 'string' ? raw.episodeName : null,
+        isLatestEpisode: Boolean(raw.isLatestEpisode),
         totalEpisodes: typeof raw.totalEpisodes === 'number' ? raw.totalEpisodes : 0,
       });
       if (validItems.length >= MAX_ITEMS_PER_REQUEST) break;

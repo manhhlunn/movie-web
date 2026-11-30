@@ -46,10 +46,37 @@ export function invalidateEpisodeUpdateCache(slug?: string) {
 }
 
 /**
+ * Xác định phim có thuộc diện tự động kiểm tra tập mới khi load Home / Lịch sử hay không:
+ * - Bỏ qua phim lẻ (Full, hoặc type === 'single' <= 1 tập, hoặc totalEpisodes === 1 && !isLatestEpisode).
+ * - Kiểm tra TẤT CẢ phim bộ / nhiều tập (kể cả đang xem dở 5/10 hay đã xem 10/10):
+ *   chỉ cần server có thêm tập mới hơn `totalEpisodes` lúc lưu (vd: 10 -> 11) sẽ gắn dấu NEW!
+ */
+export function isEligibleForAutoUpdateCheck(movie: Movie): boolean {
+  if (!movie?.slug) return false;
+
+  const slugNorm = (movie.lastEpisodeSlug || '').trim().toLowerCase();
+  const nameNorm = (movie.lastEpisodeName || '').trim().toLowerCase();
+  if (slugNorm === 'full' || slugNorm === 'tap-full' || nameNorm === 'full') {
+    return false;
+  }
+
+  // Phim lẻ đã hoàn tất (lúc lưu có totalEpisodes === 1 và isLatestEpisode === false)
+  if (movie.totalEpisodes === 1 && !movie.isLatestEpisode) {
+    return false;
+  }
+
+  if (movie.type === 'single' && (!movie.totalEpisodes || movie.totalEpisodes <= 1)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
  * Kiểm tra tập mới cho danh sách lịch sử phim với kết quả tóm tắt chi tiết.
- * - Mặc định (tự động): CHỈ truy vấn những phim có `isLatestEpisode === true`.
- * - Thủ công (`includeUnflaggedFallback: true`): nếu chưa có phim nào có cờ `isLatestEpisode`
- *   (ví dụ lịch sử cũ trước migration), tự động kiểm tra tối đa 15 phim gần nhất.
+ * - Mặc định (tự động): kiểm tra phim có `isLatestEpisode === true` + bản ghi cũ chưa có `totalEpisodes`.
+ * - Thủ công (`includeUnflaggedFallback: true`): nếu không có phim nào khớp điều kiện tự động,
+ *   tự động kiểm tra tối đa 15 phim gần nhất.
  */
 export async function checkHistoryNewEpisodesWithSummary(
   movies: Movie[],
@@ -59,8 +86,8 @@ export async function checkHistoryNewEpisodesWithSummary(
     return { updates: {}, checkedCount: 0, newCount: 0, usedFallback: false };
   }
 
-  const flaggedMovies = movies.filter((m) => m.isLatestEpisode === true).slice(0, 20);
-  let targetMovies = flaggedMovies;
+  const eligibleMovies = movies.filter(isEligibleForAutoUpdateCheck).slice(0, 20);
+  let targetMovies = eligibleMovies;
   let usedFallback = false;
 
   if (targetMovies.length === 0 && options?.includeUnflaggedFallback) {
@@ -120,6 +147,7 @@ export async function checkHistoryNewEpisodesWithSummary(
                 episodeIndex: m.episodeIndex ?? 0,
                 episodeSlug: m.lastEpisodeSlug || null,
                 episodeName: m.lastEpisodeName || null,
+                isLatestEpisode: Boolean(m.isLatestEpisode),
                 totalEpisodes: m.totalEpisodes ?? 0,
               })),
             }),
