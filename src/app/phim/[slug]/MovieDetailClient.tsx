@@ -2,8 +2,8 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { Play, Calendar, Clock, Star, Film, Users, Heart, Loader2, Sparkles, MessageSquareText } from 'lucide-react';
-import { useMovieDetails, useMoviePeoples, useMovieRecommendations, useMdlReviewLink } from '@/presentation/hooks/useMovies';
+import { Play, Calendar, CalendarClock, Clock, Star, Film, Users, Heart, Loader2, Sparkles, MessageSquareText, Tv } from 'lucide-react';
+import { useMovieDetails, useMoviePeoples, useMovieRecommendations, useMdlReviewLink, useSeriesSchedule } from '@/presentation/hooks/useMovies';
 import { Movie } from '@/domain/entities/Movie';
 import EpisodeList from '@/presentation/components/EpisodeList';
 import MovieCard from '@/presentation/components/MovieCard';
@@ -21,6 +21,32 @@ function getYouTubeEmbedId(url: string): string | null {
   if (!url) return null;
   const match = url.match(/(?:v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
   return match?.[1] ?? null;
+}
+
+function formatScheduleDateVi(isoDate?: string | null): string | null {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return null;
+  const [y, m, d] = isoDate.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function formatEpisodeBadge(episodeCurrent?: string, maxEpisodes?: number | null): string | null {
+  const cur = episodeCurrent?.trim() || '';
+  if (!cur && !maxEpisodes) return null;
+  if (!maxEpisodes || maxEpisodes <= 0) return cur || null;
+  if (!cur) return `${maxEpisodes} tập`;
+
+  // Already contains "/total" (e.g. "Hoàn Tất (16/16)" or "Tập 10/16")
+  if (cur.includes('/')) return cur;
+  if (/full/i.test(cur)) return cur;
+
+  return `${cur} / ${maxEpisodes}`;
+}
+
+function getScheduleSourceLabel(source?: 'mdl' | 'tmdb' | 'provider'): string | null {
+  if (source === 'mdl') return 'MyDramaList';
+  if (source === 'tmdb') return 'TMDB';
+  if (source === 'provider') return 'Nguồn phim';
+  return null;
 }
 
 export default function MovieDetailClient({
@@ -54,6 +80,7 @@ export default function MovieDetailClient({
     enabled: !!movie,
   });
   const { data: mdlData } = useMdlReviewLink(movie);
+  const { data: scheduleData } = useSeriesSchedule(movie);
   const [watchProgress, setWatchProgress] = useState<{
     episodeSlug: string;
     episodeLabel: string;
@@ -330,13 +357,65 @@ export default function MovieDetailClient({
                   {movie.time}
                 </div>
               )}
-              {movie.episodeCurrent && (
-                <div className="flex items-center text-zinc-300">
-                  <Film className="w-4 h-4 mr-1.5" />
-                  {movie.episodeCurrent}
+              {(() => {
+                const epBadge = formatEpisodeBadge(movie.episodeCurrent, scheduleData?.maxEpisodes);
+                if (!epBadge) return null;
+                return (
+                  <div className="flex items-center text-zinc-300">
+                    <Film className="w-4 h-4 mr-1.5" />
+                    {epBadge}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {movie.type !== 'single' &&
+              scheduleData &&
+              (scheduleData.maxEpisodes || scheduleData.weeklySchedule || scheduleData.nextEpisode) && (
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3 rounded-xl bg-zinc-900/75 border border-zinc-800/90 text-sm">
+                  {scheduleData.maxEpisodes && (
+                    <div className="flex items-center gap-2">
+                      <Tv className="w-4 h-4 text-primary shrink-0" />
+                      <span className="text-zinc-400">Số tập:</span>
+                      <span className="font-semibold text-white">
+                        {scheduleData.maxEpisodes} tập
+                      </span>
+                    </div>
+                  )}
+                  {scheduleData.weeklySchedule && (
+                    <div className="flex items-center gap-2">
+                      <CalendarClock className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-zinc-400">Lịch phát sóng:</span>
+                      <span className="font-semibold text-emerald-300">
+                        {scheduleData.weeklySchedule}
+                      </span>
+                    </div>
+                  )}
+                  {scheduleData.nextEpisode && scheduleData.status !== 'ended' && (
+                    <div className="flex items-center gap-2">
+                      <Calendar className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-zinc-400">Tập kế tiếp:</span>
+                      <span className="font-semibold text-amber-300">
+                        Tập {scheduleData.nextEpisode.episodeNumber}
+                        {formatScheduleDateVi(scheduleData.nextEpisode.airDate)
+                          ? ` • ${formatScheduleDateVi(scheduleData.nextEpisode.airDate)}`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
+                  {(() => {
+                    const srcLabel = getScheduleSourceLabel(
+                      scheduleData.weeklyScheduleSource || scheduleData.maxEpisodesSource
+                    );
+                    if (!srcLabel) return null;
+                    return (
+                      <span className="ml-auto text-xs text-zinc-500">
+                        Nguồn: {srcLabel}
+                      </span>
+                    );
+                  })()}
                 </div>
               )}
-            </div>
 
             <div className="flex flex-wrap gap-4">
               {firstEpisodeLink && (

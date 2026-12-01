@@ -47,6 +47,7 @@ export interface Movie {
   lang: string;
   episodeCurrent: string;
   episodeTotal: string;
+  showtimes?: string;
   time: string;
   description: string;
   categories: Category[];

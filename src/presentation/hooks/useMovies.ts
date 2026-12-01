@@ -17,6 +17,7 @@ import {
 } from '@/application/useCases/MovieUseCases';
 import { Movie, MovieListResult, ServerData } from '@/domain/entities/Movie';
 import type { MdlSearchResponse } from '@/domain/entities/MyDramaList';
+import type { SeriesScheduleInfo } from '@/domain/entities/SeriesSchedule';
 import {
   TmdbMatchMeta,
   buildTmdbSearchQueries,
@@ -401,6 +402,56 @@ export function useMdlReviewLink(movie?: Movie | null) {
     },
     enabled: !!movie && !!(movie.originName || movie.name),
     staleTime: 24 * 60 * 60 * 1000,
+    retry: 1,
+  });
+}
+
+export function useSeriesSchedule(movie?: Movie | null) {
+  const countriesParam =
+    movie?.countries?.map((c) => c.name).filter(Boolean).join(',') ?? '';
+  const isSeriesLike =
+    !!movie &&
+    (movie.type !== 'single' || (movie.servers?.[0]?.episodes?.length ?? 0) > 1);
+
+  return useQuery({
+    queryKey: [
+      'series-schedule-v1',
+      movie?.slug ?? '',
+      movie?.tmdb?.id ?? '',
+      movie?.tmdb?.season ?? '',
+      movie?.episodeTotal ?? '',
+      movie?.showtimes ?? '',
+    ],
+    queryFn: async (): Promise<SeriesScheduleInfo | null> => {
+      if (!movie || !isSeriesLike) return null;
+      try {
+        const params = new URLSearchParams();
+        if (movie.name) params.set('name', movie.name);
+        if (movie.originName) params.set('originName', movie.originName);
+        if (movie.year) params.set('year', String(movie.year));
+        if (movie.type) params.set('type', movie.type);
+        if (countriesParam) params.set('countries', countriesParam);
+        if (movie.episodeTotal) params.set('episodeTotal', movie.episodeTotal);
+        if (movie.episodeCurrent) params.set('episodeCurrent', movie.episodeCurrent);
+        if (movie.showtimes) params.set('showtimes', movie.showtimes);
+        if (movie.tmdb?.id) params.set('tmdbId', movie.tmdb.id);
+        if (movie.tmdb?.type) params.set('tmdbType', movie.tmdb.type);
+        if (movie.tmdb?.season && movie.tmdb.season > 0) {
+          params.set('tmdbSeason', String(movie.tmdb.season));
+        }
+
+        const res = await fetch(
+          `/api/movies/${encodeURIComponent(movie.slug)}/schedule?${params.toString()}`
+        );
+        if (!res.ok) return null;
+        return (await res.json()) as SeriesScheduleInfo;
+      } catch (err) {
+        console.warn('[useSeriesSchedule] Failed to load series schedule:', err);
+        return null;
+      }
+    },
+    enabled: isSeriesLike && !!(movie?.originName || movie?.name || movie?.tmdb?.id),
+    staleTime: 6 * 60 * 60 * 1000, // 6 hours
     retry: 1,
   });
 }

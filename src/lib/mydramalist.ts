@@ -183,7 +183,7 @@ export function parseDirectMdlReference(rawInput?: string | null): MdlSearchCand
   };
 }
 
-function isExplicitlyNonAsianCountries(countries?: string[]): boolean {
+export function isExplicitlyNonAsianCountries(countries?: string[]): boolean {
   if (!countries || countries.length === 0) return false;
   let hasNonGenericCountry = false;
   for (const country of countries) {
@@ -680,4 +680,87 @@ export async function searchMdlTitles(
     fallbackSearchUrl: bestSearchFallback,
     candidates: ranked.slice(0, 10).map((entry) => entry.candidate),
   };
+}
+
+export interface MdlTitleDetails {
+  path: string;
+  episodes: number | null;
+  airedOn: string | null;
+  aired: string | null;
+}
+
+/**
+ * Fetches title details (episodes, aired_on weekday schedule, aired range)
+ * from Kuryana API for a resolved MyDramaList path (e.g. "754251-when-the-phone-rings").
+ */
+export async function fetchMdlTitleDetails(
+  mdlPath: string
+): Promise<MdlTitleDetails | null> {
+  if (!isValidMdlPath(mdlPath)) return null;
+  const normalized = normalizeMdlPath(mdlPath);
+
+  for (const origin of KURYANA_ORIGINS) {
+    try {
+      const endpoint = `${origin}/id/${encodeURIComponent(normalized)}`;
+      const res = await fetch(endpoint, {
+        headers: { Accept: 'application/json' },
+        next: { revalidate: 21600 }, // 6h cache
+        signal: AbortSignal.timeout(KURYANA_TIMEOUT_MS),
+      });
+      if (!res.ok) continue;
+
+      const payload = (await res.json()) as {
+        data?: {
+          episodes?: number | string | null;
+          details?: Record<string, unknown>;
+        };
+        details?: Record<string, unknown>;
+        episodes?: number | string | null;
+      };
+
+      const dataObj = payload?.data;
+      const details = (dataObj?.details ?? payload?.details ?? {}) as Record<
+        string,
+        unknown
+      >;
+
+      const rawEpisodes =
+        details.episodes ??
+        details.Episodes ??
+        dataObj?.episodes ??
+        payload?.episodes;
+      const epNum = toFiniteNumber(rawEpisodes);
+      const episodes =
+        epNum !== undefined && epNum > 0 ? Math.trunc(epNum) : null;
+
+      const rawAiredOn =
+        details.aired_on ??
+        details['Aired On'] ??
+        details.airedOn ??
+        null;
+      const airedOn =
+        typeof rawAiredOn === 'string' && rawAiredOn.trim()
+          ? rawAiredOn.trim()
+          : null;
+
+      const rawAired = details.aired ?? details.Aired ?? null;
+      const aired =
+        typeof rawAired === 'string' && rawAired.trim()
+          ? rawAired.trim()
+          : null;
+
+      if (episodes !== null || airedOn !== null || aired !== null) {
+        return {
+          path: normalized,
+          episodes,
+          airedOn,
+          aired,
+        };
+      }
+    } catch {
+      // Try next Kuryana origin
+    }
+  }
+
+  return null;
 }
