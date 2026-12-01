@@ -55,10 +55,15 @@ interface MatchProfile {
 
 const ALL_SOURCES: readonly MovieSource[] = ['phimapi', 'ophim', 'nguonc', 'vsmov'];
 const DETAIL_TIMEOUT_MS = 4500;
-const SEARCH_TIMEOUT_MS = 3500;
-const PROVIDER_TIME_BUDGET_MS = 7500;
+const SEARCH_TIMEOUT_MS = 5000;
+const PROVIDER_TIME_BUDGET_MS = 9500;
 const MIN_STEP_BUDGET_MS = 600;
 const MAX_SEARCH_QUERIES = 3;
+const PROVIDER_FETCH_HEADERS: Record<string, string> = {
+  accept: 'application/json',
+  'user-agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+};
 
 const WORD_TO_NUM: Record<string, number> = {
   one: 1,
@@ -721,7 +726,7 @@ async function fetchV1ProviderDetail(
 
   const res = await fetch(url, {
     ...fetchOptions,
-    headers: { accept: 'application/json' },
+    headers: PROVIDER_FETCH_HEADERS,
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) return null;
@@ -757,7 +762,7 @@ async function fetchProviderDetail(
     if (source === 'nguonc') {
       const res = await fetch(`https://phim.nguonc.com/api/film/${encodedSlug}`, {
         ...fetchOptions,
-        headers: { accept: 'application/json' },
+        headers: PROVIDER_FETCH_HEADERS,
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (!res.ok) return null;
@@ -798,7 +803,7 @@ async function fetchProviderDetail(
     // VSMOV
     const res = await fetch(`https://vsmov.com/api/phim/${encodedSlug}`, {
       ...fetchOptions,
-      headers: { accept: 'application/json' },
+      headers: PROVIDER_FETCH_HEADERS,
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return null;
@@ -876,7 +881,7 @@ async function searchProviderMovies(
   try {
     const res = await fetch(buildUrl(encodeURIComponent(keyword)), {
       ...fetchOptions,
-      headers: { accept: 'application/json' },
+      headers: PROVIDER_FETCH_HEADERS,
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return [];
@@ -900,7 +905,7 @@ async function resolvePhimApiByTmdb(
   try {
     const res = await fetch(`https://phimapi.com/tmdb/${target.tmdbType}/${target.tmdbId}`, {
       ...fetchOptions,
-      headers: { accept: 'application/json' },
+      headers: PROVIDER_FETCH_HEADERS,
       signal: AbortSignal.timeout(tmdbTimeout),
     });
     if (!res.ok) return null;
@@ -943,12 +948,26 @@ async function resolveOneExtraSource(
   const deadline = Date.now() + PROVIDER_TIME_BUDGET_MS;
   let rejectedSlug: string | null = null;
 
-  // 1. Fast path: try direct slug lookup first
+  // Kick off direct slug lookup and first search query in parallel so a 404/slow slug
+  // doesn't eat the budget before search even starts.
   const slugTimeout = Math.min(DETAIL_TIMEOUT_MS, deadline - Date.now());
-  const slugHit =
+  const slugPromise: Promise<ProviderDetailResult | null> =
     slugTimeout >= MIN_STEP_BUDGET_MS
-      ? await fetchProviderDetail(source, input.slug, fetchOptions, slugTimeout)
-      : null;
+      ? fetchProviderDetail(source, input.slug, fetchOptions, slugTimeout)
+      : Promise.resolve(null);
+
+  const firstQuery = searchQueries[0];
+  const firstSearchPromise: Promise<Movie[]> | null = firstQuery
+    ? searchProviderMovies(
+        source,
+        firstQuery,
+        fetchOptions,
+        Math.min(SEARCH_TIMEOUT_MS, deadline - Date.now())
+      ).catch(() => [])
+    : null;
+
+  // 1. Fast path: check direct slug lookup first (returns immediately on hit)
+  const slugHit = await slugPromise;
   if (slugHit && hasPlayableServers(slugHit.servers)) {
     const conflict = slugHit.detail ? hasSlugDetailConflict(target, slugHit.detail) : false;
     if (!conflict) {
@@ -977,11 +996,15 @@ async function resolveOneExtraSource(
   if (rejectedSlug) triedSlugs.add(rejectedSlug);
   if (slugHit && !hasPlayableServers(slugHit.servers)) triedSlugs.add(input.slug);
 
-  for (const query of searchQueries) {
-    const searchTimeout = Math.min(SEARCH_TIMEOUT_MS, deadline - Date.now());
-    if (searchTimeout < MIN_STEP_BUDGET_MS) break;
-
-    const candidates = await searchProviderMovies(source, query, fetchOptions, searchTimeout);
+  for (let qIdx = 0; qIdx < searchQueries.length; qIdx++) {
+    let candidates: Movie[];
+    if (qIdx === 0 && firstSearchPromise) {
+      candidates = await firstSearchPromise;
+    } else {
+      const searchTimeout = Math.min(SEARCH_TIMEOUT_MS, deadline - Date.now());
+      if (searchTimeout < MIN_STEP_BUDGET_MS) break;
+      candidates = await searchProviderMovies(source, searchQueries[qIdx], fetchOptions, searchTimeout);
+    }
     if (candidates.length === 0) continue;
 
     const scored = candidates

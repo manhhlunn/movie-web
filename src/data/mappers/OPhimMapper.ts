@@ -366,6 +366,17 @@ export function mapNguonCMovieFromList(raw: Record<string, unknown>): Movie {
     directors = raw.director.map(String);
   }
 
+  const rawEpisodeTotal = raw?.total_episodes ?? raw?.episode_total;
+  const episodeTotal =
+    typeof rawEpisodeTotal === 'number' && Number.isFinite(rawEpisodeTotal)
+      ? String(rawEpisodeTotal)
+      : safeString(rawEpisodeTotal);
+  const rawTmdb = raw?.tmdb as Record<string, unknown> | undefined;
+  const tmdbId =
+    typeof rawTmdb?.id === 'number' && Number.isFinite(rawTmdb.id)
+      ? String(rawTmdb.id)
+      : safeString(rawTmdb?.id);
+
   return {
     id: safeString(raw?.id || raw?._id),
     name: safeString(raw?.name),
@@ -378,17 +389,24 @@ export function mapNguonCMovieFromList(raw: Record<string, unknown>): Movie {
     quality: safeString(raw?.quality, 'HD'),
     lang: safeString(raw?.language || raw?.lang, 'Vietsub'),
     episodeCurrent: safeString(raw?.current_episode || raw?.episode_current),
-    episodeTotal: safeString(raw?.total_episodes || raw?.episode_total),
+    episodeTotal,
     time: safeString(raw?.time),
     description: safeString(raw?.description || raw?.content),
     categories,
     countries,
     actors,
     directors,
-    tmdbVoteAverage: safeNumber((raw?.tmdb as any)?.vote_average),
+    tmdbVoteAverage: safeNumber(rawTmdb?.vote_average),
     imdbRating: safeNumber((raw?.imdb as any)?.vote_average),
     imdbId: safeString((raw?.imdb as any)?.id),
     imdbVoteCount: safeNumber((raw?.imdb as any)?.vote_count),
+    tmdb: rawTmdb && tmdbId ? {
+      type: safeString(rawTmdb.type) as 'movie' | 'tv',
+      id: tmdbId,
+      season: safeNumber(rawTmdb.season),
+      voteAverage: safeNumber(rawTmdb.vote_average),
+      voteCount: safeNumber(rawTmdb.vote_count),
+    } : undefined,
     modifiedTime: safeString(raw?.modified),
   };
 }
