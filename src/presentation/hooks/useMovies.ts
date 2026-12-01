@@ -292,17 +292,56 @@ export function useMovieExtraSources(
   source: 'phimapi' | 'ophim' | 'nguonc' | 'vsmov' = 'phimapi',
   options?: { forceFresh?: boolean }
 ) {
-  const tmdb = (tmdbOrMovie && 'tmdb' in tmdbOrMovie) ? tmdbOrMovie.tmdb : (tmdbOrMovie as Movie['tmdb']);
-  const imdbId = (tmdbOrMovie && 'imdbId' in tmdbOrMovie) ? tmdbOrMovie.imdbId : undefined;
-  const slug = (tmdbOrMovie && 'slug' in tmdbOrMovie) ? tmdbOrMovie.slug : undefined;
+  const movieObj = tmdbOrMovie && 'slug' in tmdbOrMovie ? (tmdbOrMovie as Movie) : null;
+  const tmdb = movieObj
+    ? movieObj.tmdb
+    : tmdbOrMovie && 'id' in tmdbOrMovie
+      ? (tmdbOrMovie as Movie['tmdb'])
+      : undefined;
+  const slug = movieObj?.slug;
+  const primarySource = movieObj?.source || source;
+  const originName = movieObj?.originName?.trim() || '';
+  const name = movieObj?.name?.trim() || '';
+  const year = movieObj?.year && movieObj.year > 1900 ? movieObj.year : 0;
+  const type = movieObj?.type || '';
+  const tmdbId = tmdb?.id?.trim() || '';
+  const tmdbType = tmdb?.type || '';
+  const tmdbSeason = tmdb?.season && tmdb.season > 0 ? tmdb.season : 0;
+  const imdbId = movieObj?.imdbId?.trim() || '';
   const forceFresh = options?.forceFresh === true;
 
   return useQuery({
-    queryKey: ['movie-extra-sources-v7', slug, tmdb?.id, imdbId, source, forceFresh ? 'fresh' : 'cached'],
+    queryKey: [
+      'movie-extra-sources-v8',
+      slug,
+      primarySource,
+      originName,
+      name,
+      year,
+      type,
+      tmdbId,
+      tmdbType,
+      tmdbSeason,
+      imdbId,
+      forceFresh ? 'fresh' : 'cached',
+    ],
     queryFn: async (): Promise<ServerData[]> => {
-      if (source !== 'phimapi' || !slug) return [];
+      if (!slug) return [];
       try {
-        const url = `/api/movies/${encodeURIComponent(slug)}/extra-sources${forceFresh ? '?fresh=1' : ''}`;
+        const params = new URLSearchParams();
+        if (primarySource) params.set('source', primarySource);
+        if (name) params.set('name', name);
+        if (originName) params.set('originName', originName);
+        if (year > 0) params.set('year', String(year));
+        if (type) params.set('type', type);
+        if (tmdbId) params.set('tmdbId', tmdbId);
+        if (tmdbType) params.set('tmdbType', tmdbType);
+        if (tmdbSeason > 0) params.set('tmdbSeason', String(tmdbSeason));
+        if (imdbId) params.set('imdbId', imdbId);
+        if (forceFresh) params.set('fresh', '1');
+
+        const qs = params.toString();
+        const url = `/api/movies/${encodeURIComponent(slug)}/extra-sources${qs ? `?${qs}` : ''}`;
         const res = await fetch(url, forceFresh ? { cache: 'no-store' } : undefined);
         if (res.ok) {
           return await res.json();
@@ -312,7 +351,7 @@ export function useMovieExtraSources(
       }
       return [];
     },
-    enabled: (!!imdbId || !!tmdb?.id || !!slug) && source === 'phimapi',
+    enabled: Boolean(slug),
     staleTime: forceFresh ? 0 : 2 * 60 * 1000, // 2 phút để đồng bộ nhanh với check-updates
   });
 }

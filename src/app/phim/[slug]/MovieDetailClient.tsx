@@ -3,13 +3,13 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import { Play, Calendar, CalendarClock, Clock, Star, Film, Users, Heart, Loader2, Sparkles, MessageSquareText, Tv } from 'lucide-react';
-import { useMovieDetails, useMoviePeoples, useMovieRecommendations, useMdlReviewLink, useSeriesSchedule } from '@/presentation/hooks/useMovies';
-import { Movie } from '@/domain/entities/Movie';
+import { useMovieDetails, useMoviePeoples, useMovieRecommendations, useMdlReviewLink, useSeriesSchedule, useMovieExtraSources } from '@/presentation/hooks/useMovies';
+import { Movie, ServerData } from '@/domain/entities/Movie';
 import EpisodeList from '@/presentation/components/EpisodeList';
 import MovieCard from '@/presentation/components/MovieCard';
 import { Skeleton } from '@/presentation/components/Skeleton';
 import { cn, sanitizeHtml } from '@/lib/utils';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { toggleFavorite, isFavorite, getHistory } from '@/lib/userStore';
 import { getUserId, fetchUserHistory } from '@/lib/syncHistory';
 import { formatEpisodeLabel, getEpisodeSlugFromDetail } from '@/lib/episodeUtils';
@@ -81,6 +81,7 @@ export default function MovieDetailClient({
   });
   const { data: mdlData } = useMdlReviewLink(movie);
   const { data: scheduleData } = useSeriesSchedule(movie);
+  const { data: extraSources, isLoading: isExtraLoading } = useMovieExtraSources(movie, sourceParam);
   const [watchProgress, setWatchProgress] = useState<{
     episodeSlug: string;
     episodeLabel: string;
@@ -102,7 +103,17 @@ export default function MovieDetailClient({
     };
   }, []);
 
-  const combinedServers = movie?.servers || [];
+  const combinedServers = useMemo<ServerData[]>(() => {
+    const baseServers = movie?.servers ? [...movie.servers] : [];
+    const merged = [...baseServers];
+    if (extraSources) {
+      extraSources.forEach((extra) => {
+        if (merged.some((existing) => existing.serverName === extra.serverName)) return;
+        merged.push(extra);
+      });
+    }
+    return merged;
+  }, [movie?.servers, extraSources]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -259,10 +270,15 @@ export default function MovieDetailClient({
 
   // Find first available episode for the Play button
   let firstEpisodeLink = '';
-  if (combinedServers && combinedServers.length > 0) {
-    const firstServer = combinedServers[0];
-    if (firstServer.episodes && firstServer.episodes.length > 0) {
-      firstEpisodeLink = `/xem-phim/${movie.slug}/${firstServer.episodes[0].slug}?source=${sourceParam}`;
+  for (let sIdx = 0; sIdx < combinedServers.length; sIdx++) {
+    const srv = combinedServers[sIdx];
+    if (srv.episodes && srv.episodes.length > 0) {
+      const playParams = new URLSearchParams();
+      if (sourceParam) playParams.set('source', sourceParam);
+      if (sIdx > 0) playParams.set('server', String(sIdx));
+      const qs = playParams.toString();
+      firstEpisodeLink = `/xem-phim/${movie.slug}/${srv.episodes[0].slug}${qs ? `?${qs}` : ''}`;
+      break;
     }
   }
 
@@ -544,10 +560,26 @@ export default function MovieDetailClient({
         </div>
 
         {/* Episodes */}
-        {combinedServers && combinedServers.length > 0 && (
+        {(combinedServers.length > 0 || isExtraLoading) && (
           <div className="mt-20">
-            <h3 className="text-2xl font-bold font-outfit mb-8">Danh sách tập</h3>
-            <EpisodeList servers={combinedServers} movieSlug={movie.slug} source={sourceParam} />
+            <div className="flex flex-wrap items-center gap-3 mb-8">
+              <h3 className="text-2xl font-bold font-outfit">Danh sách tập</h3>
+              {isExtraLoading && (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-xs text-zinc-400">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  Đang tìm thêm nguồn phụ...
+                </span>
+              )}
+            </div>
+            {combinedServers.length > 0 ? (
+              <EpisodeList servers={combinedServers} movieSlug={movie.slug} source={sourceParam} />
+            ) : (
+              <div className="grid grid-cols-3 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2 md:gap-3">
+                {Array.from({ length: 10 }).map((_, idx) => (
+                  <Skeleton key={idx} className="h-10 rounded-lg" />
+                ))}
+              </div>
+            )}
           </div>
         )}
 

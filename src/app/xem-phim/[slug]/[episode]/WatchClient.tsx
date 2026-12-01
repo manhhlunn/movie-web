@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft, Loader2 } from 'lucide-react';
 import { useMovieDetails, useStreamLink, useMovieExtraSources } from '@/presentation/hooks/useMovies';
 import dynamic from 'next/dynamic';
 
@@ -118,7 +118,7 @@ export default function WatchClient({
 
   const isWaitingExtraForServerParam = useMemo(() => {
     if (!serverParam) return false;
-    if (sourceParam !== 'phimapi' || !isExtraLoading) return false;
+    if (!isExtraLoading) return false;
     const baseServers = movie?.servers || [];
     if (parsedUrlServerIdx !== null) {
       return parsedUrlServerIdx >= baseServers.length;
@@ -127,7 +127,7 @@ export default function WatchClient({
     return !baseServers.some(
       (s) => s.serverName.toLowerCase() === trimmed || s.serverName.toLowerCase().includes(trimmed)
     );
-  }, [serverParam, sourceParam, isExtraLoading, movie?.servers, parsedUrlServerIdx]);
+  }, [serverParam, isExtraLoading, movie?.servers, parsedUrlServerIdx]);
 
   const resolvedServerNameFromUrl = useMemo(() => {
     return resolveServerName(combinedMovie?.servers, serverParam, !isWaitingExtraForServerParam);
@@ -307,7 +307,6 @@ export default function WatchClient({
   const isWaitingForRestoredExtraServer =
     !serverParam &&
     historyRestoreState.done &&
-    sourceParam === 'phimapi' &&
     isExtraLoading &&
     ((historyRestoreState.savedServerName !== null &&
       !resolveServerName(combinedMovie?.servers, historyRestoreState.savedServerName, false)) ||
@@ -500,7 +499,15 @@ export default function WatchClient({
       {/* Episode Selection */}
       {combinedMovie.servers && combinedMovie.servers.length > 0 && (
         <div className="bg-zinc-900/30 border border-zinc-800/50 rounded-xl p-6">
-          <h2 className="text-xl font-bold mb-6 font-outfit">Chọn tập</h2>
+          <div className="flex flex-wrap items-center gap-3 mb-6">
+            <h2 className="text-xl font-bold font-outfit">Chọn tập</h2>
+            {isExtraLoading && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-xs text-zinc-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Đang tìm thêm nguồn phụ...
+              </span>
+            )}
+          </div>
           <EpisodeList 
             servers={combinedMovie.servers} 
             movieSlug={combinedMovie.slug} 
