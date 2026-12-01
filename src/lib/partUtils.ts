@@ -77,7 +77,7 @@ export function stripPartFromTitle(title?: string | null): string {
   if (!title) return '';
   return title
     .replace(/\(\s*(?:phần|phan|season|part|ss|s)\s*\d+\s*\)/gi, '')
-    .replace(/(?:^|[\s(\[-:–—])(?:phần|phan|season|part)\s*\d+\b/gi, ' ')
+    .replace(/(?:^|[\s(\[:–—-])(?:phần|phan|season|part)\s*\d+\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }

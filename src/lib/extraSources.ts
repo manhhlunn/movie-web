@@ -166,9 +166,9 @@ function extractExplicitPartFromTitle(title?: string | null): number | null {
 function stripAllPartMarkers(title: string): string {
   return stripPartFromTitle(title)
     .replace(/\(\s*(?:mùa|mua|ss|chapter|vol\.?)\s*\d+\s*\)/gi, ' ')
-    .replace(/(?:^|[\s(\[-:–—])(?:mùa|mua|ss|chapter|vol\.?)\s*[:\-]?\s*\d+\b/gi, ' ')
+    .replace(/(?:^|[\s(\[:–—-])(?:mùa|mua|ss|chapter|vol\.?)\s*[:\-]?\s*\d+\b/gi, ' ')
     .replace(
-      /(?:^|[\s(\[-:–—])(?:phần|phan|season|part|chapter)\s*[:\-]?\s*(?:one|two|three|four|five|six|seven|eight|nine|ten|x|ix|viii|vii|vi|iv|iii|ii|i)\b/gi,
+      /(?:^|[\s(\[:–—-])(?:phần|phan|season|part|chapter)\s*[:\-]?\s*(?:one|two|three|four|five|six|seven|eight|nine|ten|x|ix|viii|vii|vi|iv|iii|ii|i)\b/gi,
       ' '
     )
     .replace(/\s+/g, ' ')
